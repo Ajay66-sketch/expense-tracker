@@ -50,7 +50,7 @@
 
       <!-- BUDGET FORM -->
       <form method="POST" action="{{ url_for('settings') }}" style="display:flex; flex-direction:column; gap:1rem;">
-        {{ csrf_token() }}
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
         <div class="field-group">
           <label class="field-label" for="monthly_budget">💰 Monthly Survival Budget (₹)</label>
           <div class="input-prefix-wrap">

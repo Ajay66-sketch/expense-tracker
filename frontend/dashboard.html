@@ -80,7 +80,7 @@
     <div class="quick-add">
       <h3 class="quick-add-title">⚡ Log Expense</h3>
       <form method="POST" action="{{ url_for('add_expense') }}" class="auth-form">
-        {{ csrf_token() }}
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
         <div class="form-group">
           <label class="form-label" for="description">📝 Description</label>
           <input
@@ -175,7 +175,7 @@
             <td class="exp-amount-cell">₹{{ "{:,.0f}".format(expense.amount) }}</td>
             <td>
               <form method="POST" action="{{ url_for('delete_expense', expense_id=expense.id) }}" style="display:inline;">
-                {{ csrf_token() }}
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
                 <button type="submit" class="btn-delete" onclick="return confirm('Remove this expense?')" title="Delete">✕</button>
               </form>
             </td>

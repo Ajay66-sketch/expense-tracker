@@ -30,6 +30,24 @@ csrf = CSRFProtect(app)
 # (Asia/Kolkata) so month boundaries are accurate for ₹ users.
 IST = ZoneInfo('Asia/Kolkata')
 
+
+def ist_month_bounds():
+    """Return (start_utc, end_utc) for the current IST calendar month.
+
+    Expense.date is stored in UTC, so we convert the IST month boundaries
+    to UTC and filter with a half-open range [start_utc, end_utc) instead of
+    db.extract() — which is unreliable on SQLite with timezone-aware datetimes.
+    """
+    now_ist = datetime.now(IST)
+    start_ist = now_ist.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if start_ist.month == 12:
+        end_ist = start_ist.replace(year=start_ist.year + 1, month=1)
+    else:
+        end_ist = start_ist.replace(month=start_ist.month + 1)
+    start_utc = start_ist.astimezone(timezone.utc)
+    end_utc = end_ist.astimezone(timezone.utc)
+    return start_utc, end_utc
+
 # ── Favicon ────────────────────────────────────────────────
 @app.route('/favicon.ico')
 def favicon():
@@ -64,11 +82,11 @@ class User(db.Model):
         return check_password_hash(self.password_hash, password)
 
     def survival_pct(self):
-        now = datetime.now(IST)
+        start_utc, end_utc = ist_month_bounds()
         month_expenses = Expense.query.filter(
             Expense.user_id == self.id,
-            db.extract('month', Expense.date) == now.month,
-            db.extract('year', Expense.date) == now.year
+            Expense.date >= start_utc,
+            Expense.date < end_utc
         ).all()
         total_spent = sum(e.amount for e in month_expenses)
         if self.monthly_budget <= 0:
@@ -78,11 +96,11 @@ class User(db.Model):
         return round(survival, 1)
 
     def current_month_spent(self):
-        now = datetime.now(IST)
+        start_utc, end_utc = ist_month_bounds()
         month_expenses = Expense.query.filter(
             Expense.user_id == self.id,
-            db.extract('month', Expense.date) == now.month,
-            db.extract('year', Expense.date) == now.year
+            Expense.date >= start_utc,
+            Expense.date < end_utc
         ).all()
         return sum(e.amount for e in month_expenses)
 
@@ -179,10 +197,11 @@ def demo():
 def dashboard():
     user = db.session.get(User, session['user_id'])
     now = datetime.now(IST)
+    start_utc, end_utc = ist_month_bounds()
     expenses = Expense.query.filter(
         Expense.user_id == user.id,
-        db.extract('month', Expense.date) == now.month,
-        db.extract('year', Expense.date) == now.year
+        Expense.date >= start_utc,
+        Expense.date < end_utc
     ).order_by(Expense.date.desc()).all()
     total_spent = sum(e.amount for e in expenses)
     survival_pct = user.survival_pct()
