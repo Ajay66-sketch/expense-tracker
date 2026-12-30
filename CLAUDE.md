@@ -19,7 +19,19 @@ source ../venv/bin/activate
 - **Install deps:** `pip install -r requirements.txt` (Flask 3.1.3, Flask-SQLAlchemy, Flask-Migrate/alembic 1.18.4, gunicorn, psycopg2-binary, …).
 - **Database:** `db.create_all()` runs automatically when the app imports, creating `surviveThemonth.db` next to `app.py` (SQLite default). Alembic migrations live in `backend/migrations/` (base revision `c05db9422c06`) but are not the source of truth — do not rely on `flask db upgrade` to match the current models; models in `app.py` win.
 - **Env vars:** `SECRET_KEY` (dev default set, change for production), `DATABASE_URL` (default `sqlite:///surviveThemonth.db`; a `postgres://` → `postgresql://` shim exists for Render).
-- **Tests / lint:** none configured — there is no test suite, no pytest config, and no linter. If you add tests, use Flask's test client against `app` and check flashed messages/status codes; there is no existing test pattern to follow.
+- **Tests / lint:** run the permanent pytest suite before committing:
+
+```
+cd /home/alan/expense-tracker
+source venv/bin/activate
+pip install -r requirements-dev.txt   # installs pytest
+python -m pytest tests/               # or: python -m pytest tests/test_app.py
+```
+
+Tests use Flask's `test_client()` with an in-memory SQLite DB and
+`WTF_CSRF_ENABLED=True`, covering auth, dashboard, `/add`, `/edit`,
+`/delete`, `/settings`, and `/api/meter`. All tests must pass before
+committing. No linter is configured.
 
 ## Architecture
 

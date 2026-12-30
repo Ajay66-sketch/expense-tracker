@@ -12,6 +12,8 @@ app = Flask(__name__)
 app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'jungle-survival-secret-key-change-in-production')
 # Dev fallback kept intentionally so local runs don't crash when SECRET_KEY is unset.
 # Set SECRET_KEY in production — the fallback is guessable and must not be deployed.
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 
 # Use Postgres in production (DATABASE_URL env var), SQLite locally
 database_url = os.environ.get('DATABASE_URL', 'sqlite:///surviveThemonth.db')
