@@ -7,6 +7,7 @@ so CSRF protection is exercised end-to-end.
 import os
 import re
 import sys
+import io
 
 import pytest
 from sqlalchemy.pool import StaticPool
@@ -793,3 +794,124 @@ def test_admin_can_approve_reject_and_brand(client):
         assert org.name == "Acme Corp"
         assert org.monthly_budget == 250000
         assert org.primary_color == "#ef4444"
+
+
+# ── Receipt uploads ──────────────────────────────────────────
+
+def test_receipt_upload_and_download(client):
+    """Valid receipt upload stores the file and /receipt/<id> serves it inline."""
+    admin_of(client, "receipt_user", "Receipt Co", "receipt-co", password="pw", budget="30000")
+    token = fresh_token(client, "/settings")
+    r = client.post(
+        "/add",
+        data={
+            "description": "With Receipt",
+            "amount": "100",
+            "category": "Rations",
+            "receipt": (io.BytesIO(b"fake-png-bytes"), "receipt.png"),
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code in (302,), f"add with receipt: {r.status_code}"
+    with app.app_context():
+        from app import Expense
+        exp = Expense.query.filter_by(description="With Receipt").first()
+        assert exp is not None
+        assert exp.receipt_data == b"fake-png-bytes"
+        assert exp.receipt_filename == "receipt.png"
+        assert exp.receipt_mimetype == "image/png"
+        eid = exp.id
+
+    r = client.get(f"/receipt/{eid}")
+    assert r.status_code == 200, f"receipt download: {r.status_code}"
+    assert r.headers["Content-Type"] == "image/png", r.headers.get("Content-Type")
+    assert "inline" in r.headers.get("Content-Disposition", ""), r.headers.get("Content-Disposition")
+    assert r.data == b"fake-png-bytes"
+
+
+def test_receipt_invalid_type_rejected(client):
+    """Non-allowed receipt file type (.txt) is rejected with a danger flash."""
+    admin_of(client, "badtype", "BadType Co", "badtype-co", password="pw", budget="30000")
+    token = fresh_token(client, "/settings")
+    r = client.post(
+        "/add",
+        data={
+            "description": "Bad Receipt",
+            "amount": "50",
+            "category": "Other",
+            "receipt": (io.BytesIO(b"not an image"), "evil.txt"),
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code in (302,), f"add bad type: {r.status_code}"
+    with app.app_context():
+        from app import Expense
+        exp = Expense.query.filter_by(description="Bad Receipt").first()
+        assert exp is None, "invalid file type should not create an expense"
+
+
+def test_receipt_cross_company_blocked(client):
+    """An employee of another org cannot view another company's receipt."""
+    # Alice (Acme) uploads an expense with a receipt
+    admin_of(client, "alice", "Acme", "acme", password="pw", budget="30000")
+    token = fresh_token(client, "/settings")
+    client.post(
+        "/add",
+        data={
+            "description": "Acme Receipt",
+            "amount": "100",
+            "category": "Rations",
+            "receipt": (io.BytesIO(b"acme-receipt"), "acme.png"),
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    with app.app_context():
+        from app import Expense
+        eid = Expense.query.filter_by(description="Acme Receipt").first().id
+
+    # Bob (Globex) logs in
+    _clear_session(client)
+    admin_of(client, "bob", "Globex", "globex", password="pw", budget="30000")
+
+    r = client.get(f"/receipt/{eid}", follow_redirects=False)
+    assert r.status_code == 302, f"cross-company receipt: {r.status_code}"
+    assert r.headers["Location"].endswith("/dashboard"), r.headers.get("Location")
+
+
+# ── CSV export ───────────────────────────────────────────────
+
+def test_admin_export_csv(client):
+    """Admin can download the current-month CSV; an employee gets 403."""
+    admin_of(client, "alice", "Acme", "acme", password="pw", budget="30000")
+    # Bob joins Acme as an employee
+    employee_of(client, "bob", "acme", password="pw", budget="30000")
+
+    token = fresh_token(client, "/settings")
+    client.post(
+        "/add",
+        data={
+            "description": "Export Item",
+            "amount": "500",
+            "category": "Tools",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+
+    # Employee (bob is logged in) gets 403
+    r = client.get("/admin/export.csv", follow_redirects=False)
+    assert r.status_code == 403, f"employee export: {r.status_code}"
+
+    # Admin logs in and downloads CSV
+    login_user(client, "alice")
+    r = client.get("/admin/export.csv", follow_redirects=False)
+    assert r.status_code == 200, f"admin export: {r.status_code}"
+    assert r.headers["Content-Type"] == "text/csv", r.headers.get("Content-Type")
+    body = r.data.decode()
+    assert "Date,Employee,Description,Category,Amount,Status,Has Receipt" in body
+    assert "Export Item" in body
+    assert "bob" in body
+    assert "Has Receipt" in body

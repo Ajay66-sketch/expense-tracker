@@ -86,7 +86,7 @@
     <!-- LOG EXPENSE FORM -->
     <div class="quick-add">
       <h3 class="quick-add-title">⚡ Log Expense</h3>
-      <form method="POST" action="{{ url_for('add_expense') }}" class="auth-form">
+      <form method="POST" action="{{ url_for('add_expense') }}" class="auth-form" enctype="multipart/form-data">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
         <div class="form-group">
           <label class="form-label" for="description">📝 Description</label>
@@ -122,6 +122,16 @@
             <option>{{ cat }}</option>
             {% endfor %}
           </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="receipt">📎 Receipt (optional)</label>
+          <input
+            type="file"
+            id="receipt"
+            name="receipt"
+            class="form-input"
+            accept=".png,.jpg,.jpeg,.pdf"
+          />
         </div>
         <button type="submit" class="btn btn-primary btn-full" style="margin-top:0.25rem;">
           🌿 Log It
@@ -186,11 +196,16 @@
               <span class="status-badge status-{{ expense.status }}">{{ expense.status|capitalize }}</span>
             </td>
             <td>
+              {% if expense.status == 'pending' %}
               <form method="POST" action="{{ url_for('delete_expense', expense_id=expense.id) }}" style="display:inline;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
                 <button type="submit" class="btn-delete" onclick="return confirm('Remove this expense?')" title="Delete">✕</button>
               </form>
               <a href="{{ url_for('edit_expense', expense_id=expense.id) }}" class="btn-edit" title="Edit">✎</a>
+              {% endif %}
+              {% if expense.receipt_data %}
+              <a href="{{ url_for('receipt', expense_id=expense.id) }}" class="btn-receipt" title="View receipt">📎</a>
+              {% endif %}
             </td>
           </tr>
           {% endfor %}

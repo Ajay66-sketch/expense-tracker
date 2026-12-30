@@ -101,6 +101,7 @@
     <div class="expenses-header">
       <h3>📋 Company Field Log — {{ org.name }}</h3>
       <span class="expense-count">{{ expenses|length }} entries</span>
+      <a href="{{ url_for('admin_export') }}" class="btn btn-primary" style="margin-left:1rem;">📤 Export CSV</a>
     </div>
 
     {% if expenses %}
@@ -147,6 +148,9 @@
                   <button type="submit" class="btn-delete" title="Reject" style="background:var(--red);color:#fff;border-color:var(--red);">❌</button>
                 {% endif %}
               </form>
+              {% if expense.receipt_data %}
+              <a href="{{ url_for('receipt', expense_id=expense.id) }}" class="btn-receipt" title="View receipt" style="margin-left:0.4rem;">📎</a>
+              {% endif %}
             </td>
           </tr>
           {% endfor %}

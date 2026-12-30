@@ -1,4 +1,16 @@
-from flask import Flask, render_template, redirect, url_for, request, session, flash, jsonify, send_from_directory
+from flask import (
+    Flask,
+    render_template,
+    redirect,
+    url_for,
+    request,
+    session,
+    flash,
+    jsonify,
+    send_from_directory,
+    send_file,
+    make_response,
+)
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash, check_password_hash
 from flask_wtf.csrf import CSRFProtect
@@ -7,7 +19,10 @@ from functools import wraps
 import os
 import re
 import math
+import csv
+import io
 from zoneinfo import ZoneInfo
+from sqlalchemy import inspect, text
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 FRONTEND_DIR = os.path.abspath(os.path.join(BASE_DIR, '..', 'frontend'))
@@ -172,6 +187,10 @@ class Expense(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
     org_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=True)
     status = db.Column(db.String(20), default='pending', nullable=False)  # pending, approved, rejected
+    # ── Phase 2: DB-backed receipts ──────────────────────────
+    receipt_data = db.Column(db.LargeBinary, nullable=True)
+    receipt_filename = db.Column(db.String(200), nullable=True)
+    receipt_mimetype = db.Column(db.String(100), nullable=True)
 
 
 # ── Auth helpers ─────────────────────────────────────────────
@@ -399,12 +418,32 @@ def add_expense():
     if category not in CATEGORIES:
         category = 'Other'
 
+    # ── Phase 2: optional receipt upload ─────────────────────
+    receipt_data = receipt_filename = receipt_mimetype = None
+    receipt = request.files.get('receipt')
+    if receipt and receipt.filename:
+        filename = receipt.filename
+        ext = filename.rsplit('.', 1)[1].lower() if '.' in filename else ''
+        if ext not in ('png', 'jpg', 'jpeg', 'pdf'):
+            flash('Invalid receipt file type. Only PNG, JPG, JPEG and PDF are allowed.', 'danger')
+            return redirect(url_for('dashboard'))
+        file_data = receipt.read()
+        if len(file_data) > 2 * 1024 * 1024:
+            flash('Receipt file too large (max 2 MB).', 'danger')
+            return redirect(url_for('dashboard'))
+        receipt_data = file_data
+        receipt_filename = filename
+        receipt_mimetype = receipt.mimetype or 'application/octet-stream'
+
     expense = Expense(
         description=description,
         amount=amount,
         category=category,
         user_id=user.id,
         org_id=user.org_id,
+        receipt_data=receipt_data,
+        receipt_filename=receipt_filename,
+        receipt_mimetype=receipt_mimetype,
     )
     db.session.add(expense)
     db.session.commit()
@@ -598,6 +637,81 @@ def admin_expense_status(expense_id):
     return redirect(url_for('admin'))
 
 
+@app.route('/receipt/<int:expense_id>')
+@login_required
+def receipt(expense_id):
+    """Serve a stored receipt inline, strictly scoped to the user's org.
+
+    Employees can only download their own receipts; admins can view any
+    receipt in their organization.
+    """
+    user_id = session['user_id']
+    user = db.session.get(User, user_id)
+    if user is None:
+        session.clear()
+        flash('Your session is no longer valid. Please log in again.', 'warning')
+        return redirect(url_for('login'))
+
+    query = Expense.query.filter_by(id=expense_id, org_id=user.org_id)
+    if user.role != 'admin':
+        query = query.filter_by(user_id=user.id)
+    expense = query.first()
+    if not expense or not expense.receipt_data:
+        flash('Receipt not found.', 'danger')
+        return redirect(url_for('dashboard'))
+
+    return send_file(
+        io.BytesIO(expense.receipt_data),
+        mimetype=expense.receipt_mimetype or 'application/octet-stream',
+        download_name=expense.receipt_filename or 'receipt',
+        as_attachment=False,
+    )
+
+
+@app.route('/admin/export.csv')
+@login_required
+@admin_required
+def admin_export():
+    """Downloadable CSV of the company's expenses.
+
+    Defaults to the current IST month; pass ?scope=all for all-time.
+    Columns: Date,Employee,Description,Category,Amount,Status,Has Receipt.
+    """
+    user_id = session['user_id']
+    user = db.session.get(User, user_id)
+    if user is None:
+        session.clear()
+        flash('Your session is no longer valid. Please log in again.', 'warning')
+        return redirect(url_for('login'))
+    org = user.organization
+
+    scope = request.args.get('scope', 'month')
+    start_utc, end_utc = ist_month_bounds()
+    query = Expense.query.filter_by(org_id=org.id)
+    if scope != 'all':
+        query = query.filter(Expense.date >= start_utc, Expense.date < end_utc)
+    expenses = query.order_by(Expense.date.desc()).all()
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(['Date', 'Employee', 'Description', 'Category', 'Amount', 'Status', 'Has Receipt'])
+    for e in expenses:
+        writer.writerow([
+            e.date.strftime('%Y-%m-%d') if e.date else '',
+            e.user.username if e.user else '—',
+            e.description,
+            e.category or 'Other',
+            f"{e.amount or 0:,.0f}",
+            e.status,
+            'Yes' if e.receipt_data else 'No',
+        ])
+
+    response = make_response(output.getvalue())
+    response.headers['Content-Type'] = 'text/csv'
+    response.headers['Content-Disposition'] = 'attachment; filename=export.csv'
+    return response
+
+
 @app.route('/logout')
 @login_required
 def logout():
@@ -631,8 +745,50 @@ def internal_server_error(e):
     return render_template('500.html'), 500
 
 
+def _ensure_schema():
+    """Idempotently add missing B2B / Phase 2 columns to existing tables.
+
+    `db.create_all()` only creates missing tables — it never alters existing
+    ones. When deploying to an existing PostgreSQL/SQLite database (e.g. a
+    Render reset that keeps the DB, or an older existing instance), newly added
+    columns such as org_id, role, status and the Phase 2 receipt columns would
+    be absent and cause 500s. This helper inspects the actual tables and runs
+    ALTER TABLE for each missing column, so it is safe to run on every import.
+    """
+    inspector = inspect(db.engine)
+    dialect = db.engine.dialect.name
+    blob_type = 'BYTEA' if dialect == 'postgresql' else 'BLOB'
+
+    targets = {
+        'user': [
+            ('org_id', 'INTEGER'),
+            ('role', "VARCHAR(20) DEFAULT 'employee'"),
+        ],
+        'expense': [
+            ('org_id', 'INTEGER'),
+            ('status', "VARCHAR(20) DEFAULT 'pending'"),
+            ('receipt_data', blob_type),
+            ('receipt_filename', 'VARCHAR(200)'),
+            ('receipt_mimetype', 'VARCHAR(100)'),
+        ],
+    }
+
+    for table, columns in targets.items():
+        if not inspector.has_table(table):
+            continue
+        existing = {col['name'] for col in inspector.get_columns(table)}
+        for col_name, col_type in columns:
+            if col_name not in existing:
+                with db.engine.begin() as conn:
+                    conn.execute(
+                        text(f'ALTER TABLE {table} ADD COLUMN {col_name} {col_type}')
+                    )
+
+
 with app.app_context():
     db.create_all()
+    _ensure_schema()
+
 
 if __name__ == '__main__':
     app.run(debug=False)
