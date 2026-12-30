@@ -429,6 +429,9 @@ def delete_expense(expense_id):
     if not expense:
         flash('Expense not found.', 'danger')
         return redirect(url_for('dashboard'))
+    if expense.status != 'pending':
+        flash(f'Expense is {expense.status} and cannot be deleted.', 'warning')
+        return redirect(url_for('dashboard'))
     db.session.delete(expense)
     db.session.commit()
     flash('Expense removed from the log.', 'success')
@@ -451,6 +454,9 @@ def edit_expense(expense_id):
     ).first()
     if not expense:
         flash('Expense not found.', 'danger')
+        return redirect(url_for('dashboard'))
+    if expense.status != 'pending':
+        flash(f'Expense is {expense.status} and cannot be edited.', 'warning')
         return redirect(url_for('dashboard'))
     if request.method == 'POST':
         description = request.form.get('description', '').strip()
@@ -544,8 +550,11 @@ def admin():
         flash('Company settings updated.', 'success')
         return redirect(url_for('admin'))
 
-    expenses = Expense.query.filter_by(
-        org_id=org.id
+    start_utc, end_utc = ist_month_bounds()
+    expenses = Expense.query.filter(
+        Expense.org_id == org.id,
+        Expense.date >= start_utc,
+        Expense.date < end_utc
     ).order_by(Expense.date.desc()).all()
     total_approved = sum(e.amount or 0 for e in expenses if e.status == 'approved')
     total_pending = sum(e.amount or 0 for e in expenses if e.status == 'pending')

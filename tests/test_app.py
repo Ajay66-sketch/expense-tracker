@@ -458,6 +458,96 @@ def test_delete_ownership_check(client):
         assert Expense.query.get(eid) is not None, "ownership check failed"
 
 
+# ── Lock: approved / rejected expenses cannot be edited or deleted ─────────
+
+def test_edit_approved_expense_blocked(client):
+    """An approved expense cannot be edited (GET or POST): warning + redirect to dashboard."""
+    admin_of(client, "judy2", "Judgy Co", "judgy-co", password="pw", budget="30000")
+    token = fresh_token(client, "/settings")
+    client.post(
+        "/add",
+        data={
+            "description": "To Approve",
+            "amount": "500",
+            "category": "Rations",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    with app.app_context():
+        from app import Expense
+        exp = Expense.query.filter_by(description="To Approve").first()
+        assert exp is not None
+        eid = exp.id
+        exp.status = "approved"
+        db.session.commit()
+
+    token = fresh_token(client, "/settings")
+
+    # GET the edit form
+    r = client.get(f"/edit/{eid}", follow_redirects=False)
+    assert r.status_code == 302, f"edit approved GET: {r.status_code}"
+    assert r.headers["Location"].endswith("/dashboard"), r.headers.get("Location")
+
+    # POST the edit form
+    r = client.post(
+        f"/edit/{eid}",
+        data={
+            "description": "Hacked Edit",
+            "amount": "1",
+            "category": "Other",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code == 302, f"edit approved POST: {r.status_code}"
+    assert r.headers["Location"].endswith("/dashboard"), r.headers.get("Location")
+
+    # Expense untouched
+    with app.app_context():
+        from app import Expense
+        exp = Expense.query.get(eid)
+        assert exp.description == "To Approve"
+        assert exp.amount == 500
+        assert exp.status == "approved"
+
+
+def test_delete_approved_expense_blocked(client):
+    """An approved expense cannot be deleted: warning + redirect to dashboard."""
+    admin_of(client, "leo2", "Leo2 Co", "leo2-co", password="pw", budget="30000")
+    token = fresh_token(client, "/settings")
+    client.post(
+        "/add",
+        data={
+            "description": "To Delete Approved",
+            "amount": "100",
+            "category": "Other",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    with app.app_context():
+        from app import Expense
+        exp = Expense.query.filter_by(description="To Delete Approved").first()
+        assert exp is not None
+        eid = exp.id
+        exp.status = "approved"
+        db.session.commit()
+
+    token = fresh_token(client, "/settings")
+    r = client.post(
+        f"/delete/{eid}",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 302, f"delete approved: {r.status_code}"
+    assert r.headers["Location"].endswith("/dashboard"), r.headers.get("Location")
+
+    with app.app_context():
+        from app import Expense
+        assert Expense.query.get(eid) is not None, "approved expense was deleted"
+
+
 # ── /settings ───────────────────────────────────────────────────────────
 
 def test_settings_valid(client):
