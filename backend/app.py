@@ -1,12 +1,17 @@
 from flask import Flask, render_template, redirect, url_for, request, session, flash, jsonify, send_from_directory
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash, check_password_hash
+from flask_wtf.csrf import CSRFProtect
 from datetime import datetime, timezone
 from functools import wraps
 import os
+import math
+from zoneinfo import ZoneInfo
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'jungle-survival-secret-key-change-in-production')
+# Dev fallback kept intentionally so local runs don't crash when SECRET_KEY is unset.
+# Set SECRET_KEY in production — the fallback is guessable and must not be deployed.
 
 # Use Postgres in production (DATABASE_URL env var), SQLite locally
 database_url = os.environ.get('DATABASE_URL', 'sqlite:///surviveThemonth.db')
@@ -17,6 +22,13 @@ app.config['SQLALCHEMY_DATABASE_URI'] = database_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
 db = SQLAlchemy(app)
+
+csrf = CSRFProtect(app)
+
+# ── Timezone ─────────────────────────────────────────────────
+# Expense.date is stored in UTC. Month bucketing (survival %, dashboard) uses IST
+# (Asia/Kolkata) so month boundaries are accurate for ₹ users.
+IST = ZoneInfo('Asia/Kolkata')
 
 # ── Favicon ────────────────────────────────────────────────
 @app.route('/favicon.ico')
@@ -52,7 +64,7 @@ class User(db.Model):
         return check_password_hash(self.password_hash, password)
 
     def survival_pct(self):
-        now = datetime.now(timezone.utc)
+        now = datetime.now(IST)
         month_expenses = Expense.query.filter(
             Expense.user_id == self.id,
             db.extract('month', Expense.date) == now.month,
@@ -66,7 +78,7 @@ class User(db.Model):
         return round(survival, 1)
 
     def current_month_spent(self):
-        now = datetime.now(timezone.utc)
+        now = datetime.now(IST)
         month_expenses = Expense.query.filter(
             Expense.user_id == self.id,
             db.extract('month', Expense.date) == now.month,
@@ -104,6 +116,7 @@ def login():
         password = request.form.get('password', '')
         user = User.query.filter_by(username=username).first()
         if user and user.check_password(password):
+            session.clear()
             session['user_id'] = user.id
             flash(f'Welcome back, {user.username}! The jungle awaits.', 'success')
             return redirect(url_for('dashboard'))
@@ -134,7 +147,7 @@ def register():
         if budget_str:
             try:
                 budget = float(budget_str)
-                if budget <= 0:
+                if not math.isfinite(budget) or budget <= 0:
                     raise ValueError
             except ValueError:
                 flash('Invalid budget amount.', 'danger')
@@ -165,7 +178,7 @@ def demo():
 @login_required
 def dashboard():
     user = db.session.get(User, session['user_id'])
-    now = datetime.now(timezone.utc)
+    now = datetime.now(IST)
     expenses = Expense.query.filter(
         Expense.user_id == user.id,
         db.extract('month', Expense.date) == now.month,
@@ -191,9 +204,12 @@ def add_expense():
     if not description or not amount_str:
         flash('Description and amount are required.', 'danger')
         return redirect(url_for('dashboard'))
+    if len(description) > 200:
+        flash('Description is too long (max 200 characters).', 'danger')
+        return redirect(url_for('dashboard'))
     try:
         amount = float(amount_str)
-        if amount <= 0:
+        if not math.isfinite(amount) or amount <= 0:
             raise ValueError
     except ValueError:
         flash('Invalid amount entered.', 'danger')
@@ -225,6 +241,43 @@ def delete_expense(expense_id):
     flash('Expense removed from the log.', 'success')
     return redirect(url_for('dashboard'))
 
+@app.route('/edit/<int:expense_id>', methods=['GET', 'POST'])
+@login_required
+def edit_expense(expense_id):
+    expense = Expense.query.filter_by(id=expense_id, user_id=session['user_id']).first()
+    if not expense:
+        flash('Expense not found.', 'danger')
+        return redirect(url_for('dashboard'))
+    if request.method == 'POST':
+        description = request.form.get('description', '').strip()
+        amount_str = request.form.get('amount', '').strip()
+        category = request.form.get('category', 'Other')
+
+        if not description or not amount_str:
+            flash('Description and amount are required.', 'danger')
+            return render_template('edit.html', expense=expense, categories=CATEGORIES)
+        if len(description) > 200:
+            flash('Description is too long (max 200 characters).', 'danger')
+            return render_template('edit.html', expense=expense, categories=CATEGORIES)
+        try:
+            amount = float(amount_str)
+            if not math.isfinite(amount) or amount <= 0:
+                raise ValueError
+        except ValueError:
+            flash('Invalid amount entered.', 'danger')
+            return render_template('edit.html', expense=expense, categories=CATEGORIES)
+
+        if category not in CATEGORIES:
+            category = 'Other'
+
+        expense.description = description
+        expense.amount = amount
+        expense.category = category
+        db.session.commit()
+        flash(f'Expense updated: {description} (₹{amount:,.0f})', 'success')
+        return redirect(url_for('dashboard'))
+    return render_template('edit.html', expense=expense, categories=CATEGORIES)
+
 @app.route('/settings', methods=['GET', 'POST'])
 @login_required
 def settings():
@@ -233,7 +286,7 @@ def settings():
         budget_str = request.form.get('monthly_budget', '').strip()
         try:
             budget = float(budget_str)
-            if budget <= 0:
+            if not math.isfinite(budget) or budget <= 0:
                 raise ValueError
             user.monthly_budget = budget
             db.session.commit()
@@ -246,7 +299,7 @@ def settings():
 @app.route('/logout')
 @login_required
 def logout():
-    session.pop('user_id', None)
+    session.clear()
     flash('You have left the jungle. See you next month.', 'info')
     return redirect(url_for('login'))
 

@@ -30,6 +30,7 @@
       {% endwith %}
 
       <form method="POST" action="{{ url_for('register') }}" class="auth-form">
+        {{ csrf_token() }}
         <div class="field-group">
           <label class="field-label">🧑 Survivor Name</label>
           <input type="text" name="username" class="field-input" placeholder="Agent Cipher" required autocomplete="username"/>
