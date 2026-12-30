@@ -52,6 +52,41 @@
           <input type="number" name="monthly_budget" id="budget-input" class="field-input" placeholder="e.g. 15000" min="1" required/>
         </div>
 
+        <!-- COMPANY / ORG CHOICE -->
+        <div class="field-group">
+          <label class="field-label">🏢 Company</label>
+          <label style="display:inline-flex;align-items:center;gap:0.5rem;margin-right:1rem;">
+            <input type="radio" name="org_type" value="create" checked/>
+            Create a new company
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:0.5rem;">
+            <input type="radio" name="org_type" value="join"/>
+            Join an existing company
+          </label>
+        </div>
+
+        <div id="create-org-fields">
+          <div class="field-group">
+            <label class="field-label">🏷 Company Name</label>
+            <input type="text" name="company_name" class="field-input" placeholder="e.g. Acme Corp" required/>
+          </div>
+          <div class="field-group">
+            <label class="field-label">🔗 Company Slug (optional)</label>
+            <input type="text" name="company_slug" class="field-input" placeholder="auto-generated"/>
+          </div>
+          <div class="field-group">
+            <label class="field-label">💰 Company Monthly Budget (₹)</label>
+            <input type="number" name="company_budget" class="field-input" placeholder="e.g. 100000" min="1"/>
+          </div>
+        </div>
+
+        <div id="join-org-fields" style="display:none;">
+          <div class="field-group">
+            <label class="field-label">🔗 Company Slug to Join</label>
+            <input type="text" name="join_slug" class="field-input" placeholder="e.g. acme-corp" required/>
+          </div>
+        </div>
+
         <div class="live-meter-preview" id="meter-preview">
           <div class="meter-label-row">
             <span class="meter-label-text">YOUR SURVIVAL METER</span>
@@ -95,6 +130,22 @@
       previewPct.textContent = '100%';
       previewFill.style.background = 'var(--green)';
       previewBudgetDisplay.textContent = `Full power: ₹${val.toLocaleString('en-IN')} ready to deploy`;
+    });
+  </script>
+
+  <script>
+    const createFields = document.getElementById('create-org-fields');
+    const joinFields = document.getElementById('join-org-fields');
+    document.querySelectorAll('input[name="org_type"]').forEach(radio => {
+      radio.addEventListener('change', () => {
+        if (radio.value === 'create') {
+          createFields.style.display = 'block';
+          joinFields.style.display = 'none';
+        } else {
+          createFields.style.display = 'none';
+          joinFields.style.display = 'block';
+        }
+      });
     });
   </script>
 </body>

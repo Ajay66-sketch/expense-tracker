@@ -7,6 +7,10 @@
   <title>Dashboard — SurviveTheMonth 🌿</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Share+Tech+Mono&family=Barlow:wght@400;600;700&display=swap" rel="stylesheet"/>
+  <!-- White-label branding: org primary_color overrides the jungle green -->
+  <style>
+    :root { --green: {{ org.primary_color }}; }
+  </style>
 </head>
 <body class="dashboard-page">
 
@@ -164,6 +168,7 @@
             <th>Category</th>
             <th>Date</th>
             <th style="text-align:right;">Amount</th>
+            <th style="text-align:center;">Status</th>
             <th></th>
           </tr>
         </thead>
@@ -174,6 +179,9 @@
             <td><span class="cat-pill">{{ expense.category or 'Other' }}</span></td>
             <td class="exp-date-cell">{{ expense.date.strftime('%d %b') }}</td>
             <td class="exp-amount-cell">₹{{ "{:,.0f}".format(expense.amount or 0) }}</td>
+            <td style="text-align:center;">
+              <span class="status-badge status-{{ expense.status }}">{{ expense.status|capitalize }}</span>
+            </td>
             <td>
               <form method="POST" action="{{ url_for('delete_expense', expense_id=expense.id) }}" style="display:inline;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>

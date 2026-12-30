@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Access Denied — SurviveTheMonth 🌿</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}"/>
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Share+Tech+Mono&family=Barlow:wght@400;600;700&display=swap" rel="stylesheet"/>
+</head>
+<body class="auth-body">
+
+  <div class="jungle-bg">
+    <div class="leaf leaf-1">🌿</div>
+    <div class="leaf leaf-3">🍃</div>
+    <div class="leaf leaf-5">🌿</div>
+  </div>
+
+  <div class="auth-wrapper">
+    <div class="auth-card" style="text-align:center;">
+      <div class="auth-emblem">🚫</div>
+      <h1 class="auth-title">Access Denied</h1>
+      <p class="auth-sub">This outpost is restricted to company admins only.</p>
+
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          {% for category, message in messages %}
+            <div class="flash flash-{{ category }}">{{ message }}</div>
+          {% endfor %}
+        {% endif %}
+      {% endwith %}
+
+      <a href="{{ url_for('dashboard') }}" class="btn btn-lg btn-primary btn-full">← Return to Dashboard</a>
+      <div class="auth-footer-links" style="margin-top:1rem;">
+        <a href="{{ url_for('logout') }}" class="auth-link">🚪 Log out</a>
+      </div>
+    </div>
+  </div>
+
+</body>
+</html>

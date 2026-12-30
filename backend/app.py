@@ -5,6 +5,7 @@ from flask_wtf.csrf import CSRFProtect
 from datetime import datetime, timezone
 from functools import wraps
 import os
+import re
 import math
 from zoneinfo import ZoneInfo
 
@@ -64,6 +65,26 @@ def ist_month_bounds():
     end_utc = end_ist.astimezone(timezone.utc).replace(tzinfo=None)
     return start_utc, end_utc
 
+
+# ── Slug helpers ─────────────────────────────────────────────
+
+
+def _slugify(name):
+    """Turn a company name into a URL-safe slug."""
+    slug = re.sub(r'[^a-z0-9]+', '-', (name or '').lower().strip()).strip('-')
+    return slug or 'org'
+
+
+def _unique_slug(base):
+    """Return a slug not already used by another Organization."""
+    slug = base
+    counter = 1
+    while Organization.query.filter_by(slug=slug).first():
+        slug = f"{base}-{counter}"
+        counter += 1
+    return slug
+
+
 # ── Favicon ────────────────────────────────────────────────
 @app.route('/favicon.ico')
 def favicon():
@@ -75,6 +96,7 @@ def favicon():
 
 CATEGORIES = ['Rations', 'Shelter', 'Tools', 'Medicine', 'Expedition', 'Signal', 'Supplies', 'Other']
 DEFAULT_BUDGET = 30000
+DEFAULT_ORG_BUDGET = 100000
 
 DEMO_EXPENSES = [
     {'id': 1, 'description': 'Base Camp Groceries', 'amount': 4200, 'category': 'Rations', 'date': '2025-07-03'},
@@ -84,11 +106,28 @@ DEMO_EXPENSES = [
     {'id': 5, 'description': 'Fuel & Transit', 'amount': 2100, 'category': 'Expedition', 'date': '2025-07-08'},
 ]
 
+# ── Models ───────────────────────────────────────────────────
+
+
+class Organization(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(120), nullable=False)
+    slug = db.Column(db.String(120), unique=True, nullable=False, index=True)
+    monthly_budget = db.Column(db.Float, default=DEFAULT_ORG_BUDGET, nullable=False)
+    primary_color = db.Column(db.String(20), default='#22c55e', nullable=False)
+    logo_url = db.Column(db.String(300), nullable=True)
+    created_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    users = db.relationship('User', backref='organization', lazy=True, cascade='all, delete-orphan')
+    expenses = db.relationship('Expense', backref='organization', lazy=True, cascade='all, delete-orphan')
+
+
 class User(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     username = db.Column(db.String(80), unique=True, nullable=False)
     password_hash = db.Column(db.String(200), nullable=False)
     monthly_budget = db.Column(db.Float, default=DEFAULT_BUDGET)
+    org_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=True)
+    role = db.Column(db.String(20), default='employee', nullable=False)  # 'admin' or 'employee'
     expenses = db.relationship('Expense', backref='user', lazy=True, cascade='all, delete-orphan')
 
     def set_password(self, password):
@@ -101,6 +140,7 @@ class User(db.Model):
         start_utc, end_utc = ist_month_bounds()
         month_expenses = Expense.query.filter(
             Expense.user_id == self.id,
+            Expense.org_id == self.org_id,
             Expense.date >= start_utc,
             Expense.date < end_utc
         ).all()
@@ -116,10 +156,12 @@ class User(db.Model):
         start_utc, end_utc = ist_month_bounds()
         month_expenses = Expense.query.filter(
             Expense.user_id == self.id,
+            Expense.org_id == self.org_id,
             Expense.date >= start_utc,
             Expense.date < end_utc
         ).all()
         return sum(e.amount or 0 for e in month_expenses)
+
 
 class Expense(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -128,6 +170,12 @@ class Expense(db.Model):
     category = db.Column(db.String(50), nullable=False, default='Other')
     date = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    org_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=True)
+    status = db.Column(db.String(20), default='pending', nullable=False)  # pending, approved, rejected
+
+
+# ── Auth helpers ─────────────────────────────────────────────
+
 
 def login_required(f):
     @wraps(f)
@@ -146,9 +194,34 @@ def login_required(f):
         return f(*args, **kwargs)
     return decorated
 
+
+def admin_required(f):
+    """Restrict a route to users whose role is 'admin' within their org."""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        user_id = session.get('user_id')
+        if not user_id:
+            flash('You need to log in first.', 'warning')
+            return redirect(url_for('login'))
+        if db.session.get(User, user_id) is None:
+            session.clear()
+            flash('Your session is no longer valid. Please log in again.', 'warning')
+            return redirect(url_for('login'))
+        user = db.session.get(User, user_id)
+        if user.role != 'admin':
+            flash('Admins only. Employee access denied.', 'danger')
+            return render_template('403.html'), 403
+        return f(*args, **kwargs)
+    return decorated
+
+
+# ── Routes ───────────────────────────────────────────────────
+
+
 @app.route('/')
 def index():
     return render_template('landing.html')
+
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
@@ -166,6 +239,7 @@ def login():
         flash('Invalid credentials. Try again, survivor.', 'danger')
     return render_template('login.html')
 
+
 @app.route('/register', methods=['GET', 'POST'])
 def register():
     if 'user_id' in session:
@@ -175,6 +249,7 @@ def register():
         password = request.form.get('password', '')
         confirm = request.form.get('confirm_password', '')
         budget_str = request.form.get('monthly_budget', '').strip()
+        org_type = request.form.get('org_type', 'create')
 
         if not username or not password:
             flash('Username and password are required.', 'danger')
@@ -196,7 +271,50 @@ def register():
                 flash('Invalid budget amount.', 'danger')
                 return render_template('register.html')
 
-        user = User(username=username, monthly_budget=budget)
+        # ── Company / org selection ──────────────────────────
+        org = None
+        role = 'employee'
+        if org_type == 'create':
+            company_name = request.form.get('company_name', '').strip()
+            company_slug = request.form.get('company_slug', '').strip()
+            company_budget_str = request.form.get('company_budget', '').strip()
+            if not company_name:
+                flash('Company name is required to create a new company.', 'danger')
+                return render_template('register.html')
+            slug = company_slug or _slugify(company_name)
+            slug = _unique_slug(slug)
+            org_budget = DEFAULT_ORG_BUDGET
+            if company_budget_str:
+                try:
+                    org_budget = float(company_budget_str)
+                    if not math.isfinite(org_budget) or org_budget <= 0:
+                        raise ValueError
+                except ValueError:
+                    flash('Invalid company budget amount.', 'danger')
+                    return render_template('register.html')
+            org = Organization(
+                name=company_name,
+                slug=slug,
+                monthly_budget=org_budget,
+            )
+            db.session.add(org)
+            db.session.flush()  # assign org.id before creating the user
+            role = 'admin'
+        elif org_type == 'join':
+            join_slug = request.form.get('join_slug', '').strip()
+            if not join_slug:
+                flash('Company slug is required to join a company.', 'danger')
+                return render_template('register.html')
+            org = Organization.query.filter_by(slug=join_slug).first()
+            if not org:
+                flash('No company found with that slug.', 'danger')
+                return render_template('register.html')
+            role = 'employee'
+        else:
+            flash('Invalid company choice.', 'danger')
+            return render_template('register.html')
+
+        user = User(username=username, monthly_budget=budget, org_id=org.id, role=role)
         user.set_password(password)
         db.session.add(user)
         db.session.commit()
@@ -204,6 +322,7 @@ def register():
         flash(f'Welcome to the jungle, {username}! Survive the month.', 'success')
         return redirect(url_for('dashboard'))
     return render_template('register.html')
+
 
 @app.route('/demo')
 def demo():
@@ -217,18 +336,22 @@ def demo():
                            survival_pct=survival_pct,
                            categories=CATEGORIES)
 
+
 @app.route('/dashboard')
 @login_required
 def dashboard():
-    user = db.session.get(User, session['user_id'])
+    user_id = session['user_id']
+    user = db.session.get(User, user_id)
     if user is None:
         session.clear()
         flash('Your session is no longer valid. Please log in again.', 'warning')
         return redirect(url_for('login'))
+    org = user.organization
     now = datetime.now(IST)
     start_utc, end_utc = ist_month_bounds()
     expenses = Expense.query.filter(
         Expense.user_id == user.id,
+        Expense.org_id == user.org_id,
         Expense.date >= start_utc,
         Expense.date < end_utc
     ).order_by(Expense.date.desc()).all()
@@ -237,6 +360,7 @@ def dashboard():
     budget = user.monthly_budget or DEFAULT_BUDGET
     return render_template('dashboard.html',
                            user=user,
+                           org=org,
                            expenses=expenses,
                            total_spent=total_spent,
                            survival_pct=survival_pct,
@@ -244,9 +368,16 @@ def dashboard():
                            now=now,
                            budget=budget)
 
+
 @app.route('/add', methods=['POST'])
 @login_required
 def add_expense():
+    user_id = session['user_id']
+    user = db.session.get(User, user_id)
+    if user is None:
+        session.clear()
+        flash('Your session is no longer valid. Please log in again.', 'warning')
+        return redirect(url_for('login'))
     description = request.form.get('description', '').strip()
     amount_str = request.form.get('amount', '').strip()
     category = request.form.get('category', 'Other')
@@ -272,17 +403,29 @@ def add_expense():
         description=description,
         amount=amount,
         category=category,
-        user_id=session['user_id']
+        user_id=user.id,
+        org_id=user.org_id,
     )
     db.session.add(expense)
     db.session.commit()
     flash(f'Expense logged: {description} (₹{amount:,.0f})', 'success')
     return redirect(url_for('dashboard'))
 
+
 @app.route('/delete/<int:expense_id>', methods=['POST'])
 @login_required
 def delete_expense(expense_id):
-    expense = Expense.query.filter_by(id=expense_id, user_id=session['user_id']).first()
+    user_id = session['user_id']
+    user = db.session.get(User, user_id)
+    if user is None:
+        session.clear()
+        flash('Your session is no longer valid. Please log in again.', 'warning')
+        return redirect(url_for('login'))
+    expense = Expense.query.filter_by(
+        id=expense_id,
+        user_id=user.id,
+        org_id=user.org_id
+    ).first()
     if not expense:
         flash('Expense not found.', 'danger')
         return redirect(url_for('dashboard'))
@@ -291,10 +434,21 @@ def delete_expense(expense_id):
     flash('Expense removed from the log.', 'success')
     return redirect(url_for('dashboard'))
 
+
 @app.route('/edit/<int:expense_id>', methods=['GET', 'POST'])
 @login_required
 def edit_expense(expense_id):
-    expense = Expense.query.filter_by(id=expense_id, user_id=session['user_id']).first()
+    user_id = session['user_id']
+    user = db.session.get(User, user_id)
+    if user is None:
+        session.clear()
+        flash('Your session is no longer valid. Please log in again.', 'warning')
+        return redirect(url_for('login'))
+    expense = Expense.query.filter_by(
+        id=expense_id,
+        user_id=user.id,
+        org_id=user.org_id
+    ).first()
     if not expense:
         flash('Expense not found.', 'danger')
         return redirect(url_for('dashboard'))
@@ -328,10 +482,12 @@ def edit_expense(expense_id):
         return redirect(url_for('dashboard'))
     return render_template('edit.html', expense=expense, categories=CATEGORIES)
 
+
 @app.route('/settings', methods=['GET', 'POST'])
 @login_required
 def settings():
-    user = db.session.get(User, session['user_id'])
+    user_id = session['user_id']
+    user = db.session.get(User, user_id)
     if user is None:
         session.clear()
         flash('Your session is no longer valid. Please log in again.', 'warning')
@@ -350,6 +506,89 @@ def settings():
         return redirect(url_for('settings'))
     return render_template('settings.html', user=user)
 
+
+@app.route('/admin', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def admin():
+    user_id = session['user_id']
+    user = db.session.get(User, user_id)
+    if user is None:
+        session.clear()
+        flash('Your session is no longer valid. Please log in again.', 'warning')
+        return redirect(url_for('login'))
+    org = user.organization
+
+    if request.method == 'POST':
+        company_name = request.form.get('company_name', '').strip()
+        budget_str = request.form.get('monthly_budget', '').strip()
+        primary_color = request.form.get('primary_color', '').strip()
+        if not company_name:
+            flash('Company name is required.', 'danger')
+            return redirect(url_for('admin'))
+        try:
+            org_budget = float(budget_str)
+            if not math.isfinite(org_budget) or org_budget <= 0:
+                raise ValueError
+        except (ValueError, TypeError):
+            flash('Invalid company budget amount.', 'danger')
+            return redirect(url_for('admin'))
+        if primary_color and not re.match(r'^#(?:[0-9a-fA-F]{3}){1,2}$', primary_color):
+            flash('Invalid color format (use hex, e.g. #22c55e).', 'danger')
+            return redirect(url_for('admin'))
+        org.name = company_name
+        org.monthly_budget = org_budget
+        if primary_color:
+            org.primary_color = primary_color
+        db.session.commit()
+        flash('Company settings updated.', 'success')
+        return redirect(url_for('admin'))
+
+    expenses = Expense.query.filter_by(
+        org_id=org.id
+    ).order_by(Expense.date.desc()).all()
+    total_approved = sum(e.amount or 0 for e in expenses if e.status == 'approved')
+    total_pending = sum(e.amount or 0 for e in expenses if e.status == 'pending')
+    total_rejected = sum(e.amount or 0 for e in expenses if e.status == 'rejected')
+    budget = org.monthly_budget or DEFAULT_ORG_BUDGET
+    return render_template('admin.html',
+                           user=user,
+                           org=org,
+                           expenses=expenses,
+                           total_approved=total_approved,
+                           total_pending=total_pending,
+                           total_rejected=total_rejected,
+                           budget=budget,
+                           categories=CATEGORIES)
+
+
+@app.route('/admin/expense/<int:expense_id>/status', methods=['POST'])
+@login_required
+@admin_required
+def admin_expense_status(expense_id):
+    user_id = session['user_id']
+    user = db.session.get(User, user_id)
+    if user is None:
+        session.clear()
+        flash('Your session is no longer valid. Please log in again.', 'warning')
+        return redirect(url_for('login'))
+    expense = Expense.query.filter_by(
+        id=expense_id,
+        org_id=user.org_id
+    ).first()
+    if not expense:
+        flash('Expense not found.', 'danger')
+        return redirect(url_for('admin'))
+    new_status = request.form.get('status')
+    if new_status not in ('pending', 'approved', 'rejected'):
+        flash('Invalid status.', 'danger')
+        return redirect(url_for('admin'))
+    expense.status = new_status
+    db.session.commit()
+    flash(f'Expense "{expense.description}" marked {new_status}.', 'success')
+    return redirect(url_for('admin'))
+
+
 @app.route('/logout')
 @login_required
 def logout():
@@ -357,10 +596,12 @@ def logout():
     flash('You have left the jungle. See you next month.', 'info')
     return redirect(url_for('login'))
 
+
 @app.route('/api/meter')
 @login_required
 def api_meter():
-    user = db.session.get(User, session['user_id'])
+    user_id = session['user_id']
+    user = db.session.get(User, user_id)
     if user is None:
         session.clear()
         return redirect(url_for('login'))
@@ -372,6 +613,7 @@ def api_meter():
         'budget': user.monthly_budget,
         'remaining': user.monthly_budget - spent
     })
+
 
 @app.errorhandler(500)
 def internal_server_error(e):

@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Admin — {{ org.name }} 🌿</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Share+Tech+Mono&family=Barlow:wght@400;600;700&display=swap" rel="stylesheet"/>
+  <!-- White-label branding: org primary_color overrides the jungle green -->
+  <style>
+    :root { --green: {{ org.primary_color }}; }
+  </style>
+</head>
+<body class="dashboard-page">
+
+<!-- NAV -->
+<nav class="nav">
+  <a href="{{ url_for('dashboard') }}" class="nav-logo">🌿 SurviveTheMonth</a>
+  <div class="nav-links">
+    <span style="font-family:var(--font-mono);font-size:0.72rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.08em;">
+      {{ org.name }} · <b style="color:var(--green);">{{ user.role }}</b>
+    </span>
+    <a href="{{ url_for('dashboard') }}" class="btn btn-ghost">← Dashboard</a>
+    <a href="{{ url_for('logout') }}" class="btn btn-ghost">🚪 Exit</a>
+  </div>
+</nav>
+
+<!-- Flash messages -->
+{% with messages = get_flashed_messages(with_categories=true) %}
+  {% if messages %}
+  <div style="max-width:1100px; margin:1rem auto; padding:0 2rem;">
+    {% for category, message in messages %}
+      <div class="flash flash-{{ category }}">
+        {% if category == 'danger' %}💀{% elif category == 'success' %}✅{% else %}⚠️{% endif %}
+        {{ message }}
+      </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+{% endwith %}
+
+<div class="dashboard-layout" style="max-width:1100px; padding: 2rem; margin: 0 auto;">
+
+  <!-- ── COMPANY HEADER ───────────────────────────────── -->
+  <section class="meter-section" style="margin-bottom:1.5rem;">
+    <div class="meter-header">
+      <div>
+        <h2 class="meter-title">⚖ Admin Outpost</h2>
+        <p class="meter-subtitle">{{ org.name }} · slug: <code style="color:var(--text-muted);background:var(--bg3);padding:0 0.4rem;border-radius:4px;">{{ org.slug }}</code> · budget: ₹{{ "{:,.0f}".format(budget) }}</p>
+      </div>
+      <div class="meter-badge" style="background:var(--green);color:#000;border:none;">COMMAND</div>
+    </div>
+
+    <div class="meter-stats main-stats">
+      <div class="stat-card">
+        <span class="stat-icon">📋</span>
+        <span class="stat-label">Expenses</span>
+        <span class="stat-value">{{ expenses|length }}</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-icon">⏳</span>
+        <span class="stat-label">Pending</span>
+        <span class="stat-value" style="color:var(--yellow);">₹{{ "{:,.0f}".format(total_pending) }}</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-icon">✅</span>
+        <span class="stat-label">Approved</span>
+        <span class="stat-value" style="color:var(--green);">₹{{ "{:,.0f}".format(total_approved) }}</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-icon">💸</span>
+        <span class="stat-label">Vs Budget</span>
+        <span class="stat-value" style="color:{% if total_approved > budget %}var(--red){% else %}var(--green){% endif %};">{{ "{:,.0f}".format(total_approved) }} / ₹{{ "{:,.0f}".format(budget) }}</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── COMPANY SETTINGS FORM ────────────────────────── -->
+  <section class="quick-add" style="margin-bottom:1.5rem;">
+    <h3 class="quick-add-title">⚙ Company Branding</h3>
+    <form method="POST" action="{{ url_for('admin') }}" class="auth-form" style="display:grid; grid-template-columns: 1fr 1fr 1fr 140px; gap: 0.9rem; align-items:end;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+      <div class="form-group">
+        <label class="form-label" for="company_name">🏷 Company Name</label>
+        <input type="text" id="company_name" name="company_name" class="form-input" value="{{ org.name }}" required/>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="monthly_budget">💰 Monthly Budget (₹)</label>
+        <input type="number" id="monthly_budget" name="monthly_budget" class="form-input" value="{{ '{:,.0f}'.format(budget) }}" min="1" step="100" required/>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="primary_color">🎨 Primary Color</label>
+        <input type="color" id="primary_color" name="primary_color" class="form-input" value="{{ org.primary_color }}" style="height:3rem; padding:0;"/>
+      </div>
+      <button type="submit" class="btn btn-primary btn-full">💾 Save Company</button>
+    </form>
+  </section>
+
+  <!-- ── EXPENSE TABLE ────────────────────────────────── -->
+  <section class="expenses-section">
+    <div class="expenses-header">
+      <h3>📋 Company Field Log — {{ org.name }}</h3>
+      <span class="expense-count">{{ expenses|length }} entries</span>
+    </div>
+
+    {% if expenses %}
+    <div class="expense-table-wrap">
+      <table class="expense-table">
+        <thead>
+          <tr>
+            <th>Description</th>
+            <th>Logged by</th>
+            <th>Category</th>
+            <th>Date</th>
+            <th style="text-align:right;">Amount</th>
+            <th style="text-align:center;">Status</th>
+            <th style="text-align:center;">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for expense in expenses %}
+          <tr>
+            <td class="exp-desc">{{ expense.description }}</td>
+            <td class="exp-date-cell">{{ expense.user.username if expense.user else '—' }}</td>
+            <td><span class="cat-pill">{{ expense.category or 'Other' }}</span></td>
+            <td class="exp-date-cell">{{ expense.date.strftime('%d %b %Y') }}</td>
+            <td class="exp-amount-cell" style="text-align:right;">₹{{ "{:,.0f}".format(expense.amount or 0) }}</td>
+            <td style="text-align:center;">
+              <span class="status-badge status-{{ expense.status }}">{{ expense.status|capitalize }}</span>
+            </td>
+            <td style="text-align:center;">
+              <form method="POST" action="{{ url_for('admin_expense_status', expense_id=expense.id) }}" style="display:inline; margin:0;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                <input type="hidden" name="status" value="approved"/>
+                {% if expense.status == 'approved' %}
+                  <button type="submit" class="btn-delete" title="Revert to pending" style="background:var(--yellow);color:#000;border-color:var(--yellow);">↩</button>
+                {% else %}
+                  <button type="submit" class="btn-delete" title="Approve" style="background:var(--green);color:#000;border-color:var(--green);">✅</button>
+                {% endif %}
+              </form>
+              <form method="POST" action="{{ url_for('admin_expense_status', expense_id=expense.id) }}" style="display:inline; margin:0;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                <input type="hidden" name="status" value="rejected"/>
+                {% if expense.status == 'rejected' %}
+                  <button type="submit" class="btn-delete" title="Revert to pending" style="background:var(--yellow);color:#000;border-color:var(--yellow);">↩</button>
+                {% else %}
+                  <button type="submit" class="btn-delete" title="Reject" style="background:var(--red);color:#fff;border-color:var(--red);">❌</button>
+                {% endif %}
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty-state">
+      <div class="empty-icon">📭</div>
+      <p>No expenses logged for this company yet.</p>
+      <p class="empty-sub">Team expenses will appear here as they are submitted.</p>
+    </div>
+    {% endif %}
+  </section>
+
+</div><!-- /dashboard-layout -->
+
+</body>
+</html>

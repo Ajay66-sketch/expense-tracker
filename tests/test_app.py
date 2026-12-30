@@ -41,6 +41,72 @@ def fresh_token(client, url):
     return csrf_token(r.data.decode())
 
 
+# ── Helpers for the org-aware registration flow ────────────────────────
+
+
+def _clear_session(client):
+    """Drop any existing session so a different user can register/log in."""
+    with client.session_transaction() as sess:
+        sess.clear()
+
+
+def register_user(client, username, password="pw", budget="30000",
+                  org_type="create", company_name=None, company_slug=None,
+                  company_budget="100000", join_slug=None):
+    """Register a user, optionally creating or joining an Organization."""
+    _clear_session(client)
+    token = fresh_token(client, "/register")
+    data = {
+        "username": username,
+        "password": password,
+        "confirm_password": password,
+        "monthly_budget": budget,
+        "org_type": org_type,
+        "csrf_token": token,
+    }
+    if org_type == "create":
+        data["company_name"] = company_name or f"{username} Company"
+        data["company_slug"] = company_slug or f"{username}-co"
+        data["company_budget"] = company_budget
+    else:
+        data["join_slug"] = join_slug
+    r = client.post("/register", data=data, follow_redirects=False)
+    assert r.status_code in (302,), f"register {username}: {r.status_code}"
+
+
+def login_user(client, username, password="pw"):
+    """Log in a registered user (clears any stale session first)."""
+    _clear_session(client)
+    token = fresh_token(client, "/register")
+    r = client.post(
+        "/login",
+        data={"username": username, "password": password, "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code in (302,), f"login {username}: {r.status_code}"
+
+
+def admin_of(client, username, company_name, slug, password="pw", budget="30000",
+             company_budget="100000"):
+    """Register + log in a user as admin of their own Organization."""
+    register_user(
+        client, username, password=password, budget=budget,
+        org_type="create", company_name=company_name, company_slug=slug,
+        company_budget=company_budget,
+    )
+    login_user(client, username, password)
+
+
+def employee_of(client, username, join_slug, password="pw", budget="30000"):
+    """Register + log in a user as an employee joining an existing Organization."""
+    _clear_session(client)
+    register_user(
+        client, username, password=password, budget=budget,
+        org_type="join", join_slug=join_slug,
+    )
+    login_user(client, username, password)
+
+
 @pytest.fixture
 def client():
     app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///:memory:"
@@ -55,33 +121,11 @@ def client():
 # ── Auth flows ──────────────────────────────────────────────────────────
 
 def test_register_and_login_logout(client):
-    # Register
-    token = fresh_token(client, "/register")
-    r = client.post(
-        "/register",
-        data={
-            "username": "alice",
-            "password": "secret123",
-            "confirm_password": "secret123",
-            "monthly_budget": "20000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    assert r.status_code in (302,), f"register: {r.status_code}"
+    # Register (creates a personal company, user is admin)
+    register_user(client, "alice", budget="20000")
 
     # session.clear() on login invalidates the CSRF token; get a fresh one
-    token = fresh_token(client, "/settings")
-    r = client.post(
-        "/login",
-        data={
-            "username": "alice",
-            "password": "secret123",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    assert r.status_code in (302,), f"login: {r.status_code}"
+    login_user(client, "alice")
 
     # /demo requires no auth
     r = client.get("/demo")
@@ -96,47 +140,13 @@ def test_register_and_login_logout(client):
 
 def test_empty_dashboard(client):
     # Log in as a fresh user with no expenses
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "bob",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "bob", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    admin_of(client, "bob", "Bob Co", "bob-co", password="pw", budget="30000")
     r = client.get("/dashboard")
     assert r.status_code == 200, f"empty dashboard: {r.status_code}"
 
 
 def test_populated_dashboard(client):
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "carol",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "carol", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    admin_of(client, "carol", "Carol Co", "carol-co", password="pw", budget="30000")
 
     token = fresh_token(client, "/settings")
     r = client.post(
@@ -161,24 +171,7 @@ def test_populated_dashboard(client):
 # ── /add validation ─────────────────────────────────────────────────────
 
 def test_add_valid(client):
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "dave",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "dave", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    admin_of(client, "dave", "Dave Co", "dave-co", password="pw", budget="30000")
 
     token = fresh_token(client, "/settings")
     r = client.post(
@@ -195,24 +188,7 @@ def test_add_valid(client):
 
 
 def test_add_nan_rejected(client):
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "eve",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "eve", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    admin_of(client, "eve", "Eve Co", "eve-co", password="pw", budget="30000")
 
     token = fresh_token(client, "/settings")
     r = client.post(
@@ -233,24 +209,7 @@ def test_add_nan_rejected(client):
 
 
 def test_add_inf_rejected(client):
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "frank",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "frank", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    admin_of(client, "frank", "Frank Co", "frank-co", password="pw", budget="30000")
 
     token = fresh_token(client, "/settings")
     r = client.post(
@@ -271,24 +230,7 @@ def test_add_inf_rejected(client):
 
 
 def test_add_negative_rejected(client):
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "grace",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "grace", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    admin_of(client, "grace", "Grace Co", "grace-co", password="pw", budget="30000")
 
     token = fresh_token(client, "/settings")
     r = client.post(
@@ -309,24 +251,7 @@ def test_add_negative_rejected(client):
 
 
 def test_add_long_description_rejected(client):
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "heidi",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "heidi", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    admin_of(client, "heidi", "Heidi Co", "heidi-co", password="pw", budget="30000")
 
     token = fresh_token(client, "/settings")
     r = client.post(
@@ -347,24 +272,7 @@ def test_add_long_description_rejected(client):
 
 
 def test_add_missing_csrf_400(client):
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "ivan",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "ivan", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    admin_of(client, "ivan", "Ivan Co", "ivan-co", password="pw", budget="30000")
 
     r = client.post(
         "/add",
@@ -377,24 +285,7 @@ def test_add_missing_csrf_400(client):
 # ── /edit ───────────────────────────────────────────────────────────────
 
 def test_edit_get_prefilled(client):
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "judy",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "judy", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    admin_of(client, "judy", "Judy Co", "judy-co", password="pw", budget="30000")
 
     token = fresh_token(client, "/settings")
     client.post(
@@ -422,24 +313,7 @@ def test_edit_get_prefilled(client):
 
 
 def test_edit_post_update(client):
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "karl",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "karl", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    admin_of(client, "karl", "Karl Co", "karl-co", password="pw", budget="30000")
 
     token = fresh_token(client, "/settings")
     client.post(
@@ -479,25 +353,8 @@ def test_edit_post_update(client):
 
 
 def test_edit_ownership_check(client):
-    # User 1 creates an expense
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "owner",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "owner", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    # User 1 (admin of Acme) creates an expense
+    admin_of(client, "owner", "Acme", "acme", password="pw", budget="30000")
     token = fresh_token(client, "/settings")
     client.post(
         "/add",
@@ -514,27 +371,9 @@ def test_edit_ownership_check(client):
         exp = Expense.query.filter_by(description="Owned").first()
         eid = exp.id
 
-    # User 2 tries to edit User 1's expense
-    # Log out first so /register is accessible
-    client.get("/logout", follow_redirects=False)
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "attacker",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "attacker", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    # User 2 (different company, Globex) tries to edit User 1's expense
+    _clear_session(client)
+    admin_of(client, "attacker", "Globex", "globex", password="pw", budget="30000")
     token = fresh_token(client, "/settings")
     r = client.post(
         f"/edit/{eid}",
@@ -546,7 +385,7 @@ def test_edit_ownership_check(client):
         },
         follow_redirects=False,
     )
-    assert r.status_code in (302,), f"edit other user redirect: {r.status_code}"
+    assert r.status_code in (302,), f"edit other company redirect: {r.status_code}"
     with app.app_context():
         from app import Expense
         exp = Expense.query.get(eid)
@@ -556,24 +395,7 @@ def test_edit_ownership_check(client):
 # ── /delete ─────────────────────────────────────────────────────────────
 
 def test_delete_valid(client):
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "leo",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "leo", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    admin_of(client, "leo", "Leo Co", "leo-co", password="pw", budget="30000")
     token = fresh_token(client, "/settings")
     client.post(
         "/add",
@@ -603,24 +425,8 @@ def test_delete_valid(client):
 
 
 def test_delete_ownership_check(client):
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "owner2",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "owner2", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    # User 1 (admin of Acme) creates an expense
+    admin_of(client, "owner2", "Acme", "acme", password="pw", budget="30000")
     token = fresh_token(client, "/settings")
     client.post(
         "/add",
@@ -637,34 +443,16 @@ def test_delete_ownership_check(client):
         exp = Expense.query.filter_by(description="Owned2").first()
         eid = exp.id
 
-    # User 2 tries to delete User 1's expense
-    # Log out first so /register is accessible
-    client.get("/logout", follow_redirects=False)
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "attacker2",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "attacker2", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    # User 2 (different company, Globex) tries to delete User 1's expense
+    _clear_session(client)
+    admin_of(client, "attacker2", "Globex", "globex", password="pw", budget="30000")
     token = fresh_token(client, "/settings")
     r = client.post(
         f"/delete/{eid}",
         data={"csrf_token": token},
         follow_redirects=False,
     )
-    assert r.status_code in (302,), f"delete other user redirect: {r.status_code}"
+    assert r.status_code in (302,), f"delete other company redirect: {r.status_code}"
     with app.app_context():
         from app import Expense
         assert Expense.query.get(eid) is not None, "ownership check failed"
@@ -673,24 +461,7 @@ def test_delete_ownership_check(client):
 # ── /settings ───────────────────────────────────────────────────────────
 
 def test_settings_valid(client):
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "mia",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "mia", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    admin_of(client, "mia", "Mia Co", "mia-co", password="pw", budget="30000")
     token = fresh_token(client, "/settings")
     r = client.post(
         "/settings",
@@ -704,24 +475,7 @@ def test_settings_valid(client):
 
 
 def test_settings_nan_rejected(client):
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "nan_user",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "nan_user", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    admin_of(client, "nan_user", "Nan Co", "nan-co", password="pw", budget="30000")
     token = fresh_token(client, "/settings")
     r = client.post(
         "/settings",
@@ -737,24 +491,7 @@ def test_settings_nan_rejected(client):
 # ── /api/meter ──────────────────────────────────────────────────────────
 
 def test_api_meter(client):
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "meter_user",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "10000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "meter_user", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    admin_of(client, "meter_user", "Meter Co", "meter-co", password="pw", budget="10000")
     token = fresh_token(client, "/settings")
     client.post(
         "/add",
@@ -795,25 +532,7 @@ def test_500_page_renders_cleanly(client):
 
 def test_stale_user_id_session(client):
     """A user_id in session that no longer exists must not crash protected routes."""
-    # Log in as a real user first
-    token = fresh_token(client, "/register")
-    client.post(
-        "/register",
-        data={
-            "username": "victim",
-            "password": "pw",
-            "confirm_password": "pw",
-            "monthly_budget": "30000",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    token = fresh_token(client, "/settings")
-    client.post(
-        "/login",
-        data={"username": "victim", "password": "pw", "csrf_token": token},
-        follow_redirects=False,
-    )
+    admin_of(client, "victim", "Victim Co", "victim-co", password="pw", budget="30000")
 
     # Clobber the session with a nonexistent user_id (user deleted server-side,
     # e.g. after a DB reset on Render while the session cookie survived)
@@ -828,3 +547,159 @@ def test_stale_user_id_session(client):
     # Session must be cleared so the client is not stuck in a redirect loop
     with client.session_transaction() as sess:
         assert "user_id" not in sess
+
+
+# ── Multi-tenant isolation ──────────────────────────────────────────────
+
+def test_company_cannot_access_another_company_expenses(client):
+    """(a) Company A cannot view/edit/approve Company B's expenses."""
+    # Alice is admin of Acme
+    admin_of(client, "alice", "Acme", "acme", password="pw", budget="30000")
+    token = fresh_token(client, "/settings")
+    client.post(
+        "/add",
+        data={
+            "description": "Acme Expense",
+            "amount": "100",
+            "category": "Rations",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    with app.app_context():
+        from app import Expense
+        acme_expense = Expense.query.filter_by(description="Acme Expense").first()
+        assert acme_expense is not None
+
+    # Bob is admin of Globex (different company)
+    _clear_session(client)
+    admin_of(client, "bob", "Globex", "globex", password="pw", budget="30000")
+    token = fresh_token(client, "/settings")
+    client.post(
+        "/add",
+        data={
+            "description": "Globex Expense",
+            "amount": "200",
+            "category": "Shelter",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    with app.app_context():
+        from app import Expense
+        globex_expense = Expense.query.filter_by(description="Globex Expense").first()
+        assert globex_expense is not None
+
+    # Alice (Acme) must not be able to edit Bob's (Globex) expense
+    login_user(client, "alice")
+    r = client.get(f"/edit/{globex_expense.id}", follow_redirects=False)
+    assert r.status_code in (302,), f"edit cross-company: {r.status_code}"
+    r = client.post(
+        f"/delete/{globex_expense.id}",
+        data={"csrf_token": fresh_token(client, "/settings")},
+        follow_redirects=False,
+    )
+    assert r.status_code in (302,), f"delete cross-company: {r.status_code}"
+
+    # Globex expense untouched
+    with app.app_context():
+        from app import Expense
+        assert Expense.query.get(globex_expense.id).description == "Globex Expense"
+
+    # Alice's dashboard must not list Globex expenses
+    r = client.get("/dashboard")
+    assert "Globex Expense" not in r.data.decode()
+
+    # Alice's admin panel must not list Globex expenses
+    r = client.get("/admin")
+    assert r.status_code == 200, f"admin: {r.status_code}"
+    assert "Globex Expense" not in r.data.decode()
+
+
+def test_employee_gets_403_on_admin(client):
+    """(b) Employees get 403 on /admin."""
+    # Alice creates Acme and is admin
+    admin_of(client, "alice", "Acme", "acme", password="pw", budget="30000")
+    # Bob joins Acme as an employee
+    employee_of(client, "bob", "acme", password="pw", budget="30000")
+
+    r = client.get("/admin", follow_redirects=False)
+    assert r.status_code == 403, f"employee /admin: {r.status_code}"
+    assert "Access Denied" in r.data.decode() or "admin" in r.data.decode().lower()
+
+
+def test_admin_can_approve_reject_and_brand(client):
+    """(c) Admins can approve/reject expenses and update company branding."""
+    # Alice is admin of Acme
+    admin_of(client, "alice", "Acme", "acme", password="pw", budget="30000")
+    # Bob joins Acme as an employee and submits an expense
+    employee_of(client, "bob", "acme", password="pw", budget="30000")
+    token = fresh_token(client, "/settings")
+    client.post(
+        "/add",
+        data={
+            "description": "Pending Item",
+            "amount": "500",
+            "category": "Tools",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    with app.app_context():
+        from app import Expense
+        expense = Expense.query.filter_by(description="Pending Item").first()
+        assert expense is not None
+        assert expense.status == "pending"
+        eid = expense.id
+
+    # Alice logs in and views the admin panel
+    login_user(client, "alice")
+    r = client.get("/admin")
+    assert r.status_code == 200, f"admin GET: {r.status_code}"
+    html = r.data.decode()
+    assert "Pending Item" in html
+    assert "Pending" in html
+
+    # Alice approves the expense
+    token = fresh_token(client, "/admin")
+    r = client.post(
+        f"/admin/expense/{eid}/status",
+        data={"status": "approved", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code in (302,), f"approve: {r.status_code}"
+    with app.app_context():
+        from app import Expense
+        assert Expense.query.get(eid).status == "approved"
+
+    # Alice rejects the expense
+    token = fresh_token(client, "/admin")
+    r = client.post(
+        f"/admin/expense/{eid}/status",
+        data={"status": "rejected", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code in (302,), f"reject: {r.status_code}"
+    with app.app_context():
+        from app import Expense
+        assert Expense.query.get(eid).status == "rejected"
+
+    # Alice updates company branding
+    token = fresh_token(client, "/admin")
+    r = client.post(
+        "/admin",
+        data={
+            "company_name": "Acme Corp",
+            "monthly_budget": "250000",
+            "primary_color": "#ef4444",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code in (302,), f"branding update: {r.status_code}"
+    with app.app_context():
+        from app import Organization
+        org = Organization.query.filter_by(slug="acme").first()
+        assert org.name == "Acme Corp"
+        assert org.monthly_budget == 250000
+        assert org.primary_color == "#ef4444"
