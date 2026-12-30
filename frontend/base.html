@@ -19,7 +19,7 @@
       SurviveTheMonth
     </a>
     <div class="nav-links">
-      {% if current_user %}
+      {% if session.get('user_id') %}
         <a href="{{ url_for('dashboard') }}" class="btn btn-ghost btn-sm">Dashboard</a>
         <a href="{{ url_for('logout') }}" class="btn btn-ghost btn-sm">Log out</a>
       {% else %}

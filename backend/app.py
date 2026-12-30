@@ -48,6 +48,11 @@ def ist_month_bounds():
     Expense.date is stored in UTC, so we convert the IST month boundaries
     to UTC and filter with a half-open range [start_utc, end_utc) instead of
     db.extract() — which is unreliable on SQLite with timezone-aware datetimes.
+
+    Bounds are returned as *naive* UTC datetimes so the comparison works
+    cleanly against Expense.date whether the PostgreSQL column is TIMESTAMPTZ
+    or a naive TIMESTAMP (aware vs naive datetimes cannot be compared by some
+    database drivers).
     """
     now_ist = datetime.now(IST)
     start_ist = now_ist.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -55,8 +60,8 @@ def ist_month_bounds():
         end_ist = start_ist.replace(year=start_ist.year + 1, month=1)
     else:
         end_ist = start_ist.replace(month=start_ist.month + 1)
-    start_utc = start_ist.astimezone(timezone.utc)
-    end_utc = end_ist.astimezone(timezone.utc)
+    start_utc = start_ist.astimezone(timezone.utc).replace(tzinfo=None)
+    end_utc = end_ist.astimezone(timezone.utc).replace(tzinfo=None)
     return start_utc, end_utc
 
 # ── Favicon ────────────────────────────────────────────────
@@ -99,10 +104,11 @@ class User(db.Model):
             Expense.date >= start_utc,
             Expense.date < end_utc
         ).all()
-        total_spent = sum(e.amount for e in month_expenses)
-        if self.monthly_budget <= 0:
+        total_spent = sum(e.amount or 0 for e in month_expenses)
+        budget = self.monthly_budget or DEFAULT_BUDGET
+        if budget <= 0:
             return 0
-        spent_pct = (total_spent / self.monthly_budget) * 100
+        spent_pct = (total_spent / budget) * 100
         survival = max(0, 100 - spent_pct)
         return round(survival, 1)
 
@@ -113,7 +119,7 @@ class User(db.Model):
             Expense.date >= start_utc,
             Expense.date < end_utc
         ).all()
-        return sum(e.amount for e in month_expenses)
+        return sum(e.amount or 0 for e in month_expenses)
 
 class Expense(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -226,15 +232,17 @@ def dashboard():
         Expense.date >= start_utc,
         Expense.date < end_utc
     ).order_by(Expense.date.desc()).all()
-    total_spent = sum(e.amount for e in expenses)
+    total_spent = sum(e.amount or 0 for e in expenses)
     survival_pct = user.survival_pct()
+    budget = user.monthly_budget or DEFAULT_BUDGET
     return render_template('dashboard.html',
                            user=user,
                            expenses=expenses,
                            total_spent=total_spent,
                            survival_pct=survival_pct,
                            categories=CATEGORIES,
-                           now=now)
+                           now=now,
+                           budget=budget)
 
 @app.route('/add', methods=['POST'])
 @login_required

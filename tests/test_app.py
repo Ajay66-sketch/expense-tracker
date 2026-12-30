@@ -775,6 +775,22 @@ def test_api_meter(client):
     assert data["survival_pct"] == 80.0
 
 
+# ── Error pages ───────────────────────────────────────────────────────────
+
+def test_500_page_renders_cleanly(client):
+    """render_template('500.html') must not raise UndefinedError.
+
+    base.html previously referenced current_user (Flask-Login), which is never
+    initialized on this app (session-based auth only). A 500 error must render
+    the 500 page, not crash again on an undefined template variable.
+    """
+    from flask import render_template
+    with app.test_request_context():
+        html = render_template('500.html')
+    assert "500" in html
+    assert "server took damage" in html.lower()
+
+
 # ── Stale session regression ──────────────────────────────────────────────
 
 def test_stale_user_id_session(client):

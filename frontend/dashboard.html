@@ -62,12 +62,12 @@
       <div class="stat-card">
         <span class="stat-icon">🎯</span>
         <span class="stat-label">Budget</span>
-        <span class="stat-value">₹{{ "{:,.0f}".format(user.monthly_budget) }}</span>
+        <span class="stat-value">₹{{ "{:,.0f}".format(budget) }}</span>
       </div>
       <div class="stat-card">
         <span class="stat-icon">🛡️</span>
         <span class="stat-label">Remaining</span>
-        <span class="stat-value" id="remainingVal">₹{{ "{:,.0f}".format([user.monthly_budget - total_spent, 0]|max) }}</span>
+        <span class="stat-value" id="remainingVal">₹{{ "{:,.0f}".format([budget - total_spent, 0]|max) }}</span>
       </div>
       <div class="stat-card">
         <span class="stat-icon">📋</span>
@@ -136,10 +136,11 @@
     <!-- CATEGORY BREAKDOWN CHART -->
     {% set cat_totals = {} %}
     {% for expense in expenses %}
-      {% if expense.category in cat_totals %}
-        {% set _ = cat_totals.update({expense.category: cat_totals[expense.category] + expense.amount}) %}
+      {% set _cat = expense.category or 'Other' %}
+      {% if _cat in cat_totals %}
+        {% set _ = cat_totals.update({_cat: cat_totals[_cat] + (expense.amount or 0)}) %}
       {% else %}
-        {% set _ = cat_totals.update({expense.category: expense.amount}) %}
+        {% set _ = cat_totals.update({_cat: expense.amount or 0}) %}
       {% endif %}
     {% endfor %}
 
@@ -170,9 +171,9 @@
           {% for expense in expenses %}
           <tr>
             <td class="exp-desc">{{ expense.description }}</td>
-            <td><span class="cat-pill">{{ expense.category }}</span></td>
+            <td><span class="cat-pill">{{ expense.category or 'Other' }}</span></td>
             <td class="exp-date-cell">{{ expense.date.strftime('%d %b') }}</td>
-            <td class="exp-amount-cell">₹{{ "{:,.0f}".format(expense.amount) }}</td>
+            <td class="exp-amount-cell">₹{{ "{:,.0f}".format(expense.amount or 0) }}</td>
             <td>
               <form method="POST" action="{{ url_for('delete_expense', expense_id=expense.id) }}" style="display:inline;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
