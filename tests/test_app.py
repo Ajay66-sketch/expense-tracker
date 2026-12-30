@@ -773,3 +773,42 @@ def test_api_meter(client):
     assert data["spent"] == 2000
     assert data["remaining"] == 8000
     assert data["survival_pct"] == 80.0
+
+
+# ── Stale session regression ──────────────────────────────────────────────
+
+def test_stale_user_id_session(client):
+    """A user_id in session that no longer exists must not crash protected routes."""
+    # Log in as a real user first
+    token = fresh_token(client, "/register")
+    client.post(
+        "/register",
+        data={
+            "username": "victim",
+            "password": "pw",
+            "confirm_password": "pw",
+            "monthly_budget": "30000",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    token = fresh_token(client, "/settings")
+    client.post(
+        "/login",
+        data={"username": "victim", "password": "pw", "csrf_token": token},
+        follow_redirects=False,
+    )
+
+    # Clobber the session with a nonexistent user_id (user deleted server-side,
+    # e.g. after a DB reset on Render while the session cookie survived)
+    with client.session_transaction() as sess:
+        sess["user_id"] = 999999
+
+    for url in ("/dashboard", "/settings", "/api/meter"):
+        r = client.get(url, follow_redirects=False)
+        assert r.status_code == 302, f"{url} with stale session: {r.status_code}"
+        assert r.headers["Location"].endswith("/login"), f"{url}: {r.headers.get('Location')}"
+
+    # Session must be cleared so the client is not stuck in a redirect loop
+    with client.session_transaction() as sess:
+        assert "user_id" not in sess

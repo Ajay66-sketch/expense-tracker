@@ -8,7 +8,16 @@ import os
 import math
 from zoneinfo import ZoneInfo
 
-app = Flask(__name__)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+FRONTEND_DIR = os.path.abspath(os.path.join(BASE_DIR, '..', 'frontend'))
+
+app = Flask(__name__,
+    template_folder=FRONTEND_DIR,
+    static_folder=os.path.join(FRONTEND_DIR, 'static'),
+    static_url_path='/static')
+# Templates and static assets live in frontend/ (repo root, not backend/), so
+# they must be declared explicitly: gunicorn imports app:app from backend/ with
+# root_path set to backend/, where neither templates/ nor static/ exist.
 app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'jungle-survival-secret-key-change-in-production')
 # Dev fallback kept intentionally so local runs don't crash when SECRET_KEY is unset.
 # Set SECRET_KEY in production — the fallback is guessable and must not be deployed.
@@ -54,7 +63,7 @@ def ist_month_bounds():
 @app.route('/favicon.ico')
 def favicon():
     return send_from_directory(
-        os.path.join(app.root_path, 'static'),
+        app.static_folder,
         'favicon.ico',
         mimetype='image/vnd.microsoft.icon'
     )
@@ -117,8 +126,16 @@ class Expense(db.Model):
 def login_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
-        if 'user_id' not in session:
+        user_id = session.get('user_id')
+        if not user_id:
             flash('You need to log in first.', 'warning')
+            return redirect(url_for('login'))
+        # Stale session: user_id present but the user no longer exists (e.g.
+        # the DB was reset on Render while the cookie survived). Clear it and
+        # send the survivor back to login instead of crashing on a None user.
+        if db.session.get(User, user_id) is None:
+            session.clear()
+            flash('Your session is no longer valid. Please log in again.', 'warning')
             return redirect(url_for('login'))
         return f(*args, **kwargs)
     return decorated
@@ -198,6 +215,10 @@ def demo():
 @login_required
 def dashboard():
     user = db.session.get(User, session['user_id'])
+    if user is None:
+        session.clear()
+        flash('Your session is no longer valid. Please log in again.', 'warning')
+        return redirect(url_for('login'))
     now = datetime.now(IST)
     start_utc, end_utc = ist_month_bounds()
     expenses = Expense.query.filter(
@@ -303,6 +324,10 @@ def edit_expense(expense_id):
 @login_required
 def settings():
     user = db.session.get(User, session['user_id'])
+    if user is None:
+        session.clear()
+        flash('Your session is no longer valid. Please log in again.', 'warning')
+        return redirect(url_for('login'))
     if request.method == 'POST':
         budget_str = request.form.get('monthly_budget', '').strip()
         try:
@@ -328,6 +353,9 @@ def logout():
 @login_required
 def api_meter():
     user = db.session.get(User, session['user_id'])
+    if user is None:
+        session.clear()
+        return redirect(url_for('login'))
     pct = user.survival_pct()
     spent = user.current_month_spent()
     return jsonify({
@@ -336,6 +364,13 @@ def api_meter():
         'budget': user.monthly_budget,
         'remaining': user.monthly_budget - spent
     })
+
+@app.errorhandler(500)
+def internal_server_error(e):
+    """Log the full traceback and render the 500 page instead of leaking it."""
+    app.logger.exception('Unhandled server error: %s', e)
+    return render_template('500.html'), 500
+
 
 with app.app_context():
     db.create_all()
