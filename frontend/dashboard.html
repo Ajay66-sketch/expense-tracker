@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Share+Tech+Mono&family=Barlow:wght@400;600;700&display=swap" rel="stylesheet"/>
   <!-- White-label branding: org primary_color overrides the jungle green -->
   <style>
-    :root { --green: {{ org.primary_color }}; }
+    :root { --green: {{ org.primary_color if org else '#22c55e' }}; }
   </style>
 </head>
 <body class="dashboard-page">
@@ -19,6 +19,9 @@
   <a href="{{ url_for('dashboard') }}" class="nav-logo">🌿 SurviveTheMonth</a>
   <div class="nav-links">
     <a href="{{ url_for('settings') }}" class="btn btn-ghost">⚙ Settings</a>
+    {% if user.role == 'admin' %}
+    <a href="{{ url_for('admin') }}" class="btn btn-ghost">⚖ Admin</a>
+    {% endif %}
     <a href="{{ url_for('logout') }}" class="btn btn-ghost">🚪 Exit</a>
   </div>
 </nav>
