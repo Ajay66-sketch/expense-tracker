@@ -88,7 +88,7 @@
         <div id="join-org-fields" style="display:none;">
           <div class="field-group">
             <label class="field-label">🔑 Invite Code</label>
-            <input type="text" name="invite_code" class="field-input" placeholder="Company invite code" required/>
+            <input type="text" name="invite_code" class="field-input" placeholder="Company invite code"/>
           </div>
         </div>
 
@@ -142,19 +142,19 @@
     const createFields = document.getElementById('create-org-fields');
     const joinFields = document.getElementById('join-org-fields');
     const companyNameInput = document.querySelector('input[name="company_name"]');
-    const joinSlugInput = document.querySelector('input[name="join_slug"]');
+    const inviteCodeInput = document.querySelector('input[name="invite_code"]');
     document.querySelectorAll('input[name="org_type"]').forEach(radio => {
       radio.addEventListener('change', () => {
         if (radio.value === 'create') {
           createFields.style.display = 'block';
           joinFields.style.display = 'none';
           companyNameInput.required = true;
-          joinSlugInput.required = false;
+          inviteCodeInput.required = false;
         } else {
           createFields.style.display = 'none';
           joinFields.style.display = 'block';
           companyNameInput.required = false;
-          joinSlugInput.required = true;
+          inviteCodeInput.required = true;
         }
       });
     });
