@@ -39,6 +39,10 @@ app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'jungle-survival-secret-
 # Set SECRET_KEY in production — the fallback is guessable and must not be deployed.
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+# Cap total request body size so oversized receipt uploads fail fast instead of
+# buffering unbounded bodies in memory. Over this limit, werkzeug raises 413
+# RequestEntityTooLarge, handled below with a flash + dashboard redirect.
+app.config['MAX_CONTENT_LENGTH'] = 3 * 1024 * 1024  # 3 MB
 
 # Use Postgres in production (DATABASE_URL env var), SQLite locally
 database_url = os.environ.get('DATABASE_URL', 'sqlite:///surviveThemonth.db')
@@ -668,6 +672,18 @@ def receipt(expense_id):
     )
 
 
+def _csv_cell(value):
+    """Neutralize CSV formula injection.
+
+    Spreadsheets (Excel, LibreOffice, Sheets) treat cells starting with =, +,
+    - or @ as formulas. Prefixing with ' forces text interpretation — the
+    apostrophe is not displayed, and the value is otherwise unchanged.
+    """
+    if isinstance(value, str) and value[:1] in ('=', '+', '-', '@'):
+        return "'" + value
+    return value
+
+
 @app.route('/admin/export.csv')
 @login_required
 @admin_required
@@ -696,15 +712,15 @@ def admin_export():
     writer = csv.writer(output)
     writer.writerow(['Date', 'Employee', 'Description', 'Category', 'Amount', 'Status', 'Has Receipt'])
     for e in expenses:
-        writer.writerow([
+        writer.writerow([_csv_cell(c) for c in (
             e.date.strftime('%Y-%m-%d') if e.date else '',
             e.user.username if e.user else '—',
             e.description,
             e.category or 'Other',
-            f"{e.amount or 0:,.0f}",
+            f"{e.amount or 0:.2f}",
             e.status,
             'Yes' if e.receipt_data else 'No',
-        ])
+        )])
 
     response = make_response(output.getvalue())
     response.headers['Content-Type'] = 'text/csv'
@@ -745,6 +761,14 @@ def internal_server_error(e):
     return render_template('500.html'), 500
 
 
+@app.errorhandler(413)
+def request_entity_too_large(e):
+    """Oversized request (e.g. receipt over MAX_CONTENT_LENGTH): flash danger
+    and return to the dashboard instead of a plain 413 HTML page."""
+    flash('Upload too large — files must be under 3 MB.', 'danger')
+    return redirect(url_for('dashboard'))
+
+
 def _ensure_schema():
     """Idempotently add missing B2B / Phase 2 columns to existing tables.
 
@@ -781,7 +805,7 @@ def _ensure_schema():
             if col_name not in existing:
                 with db.engine.begin() as conn:
                     conn.execute(
-                        text(f'ALTER TABLE {table} ADD COLUMN {col_name} {col_type}')
+                        text(f'ALTER TABLE "{table}" ADD COLUMN {col_name} {col_type}')
                     )
 
 

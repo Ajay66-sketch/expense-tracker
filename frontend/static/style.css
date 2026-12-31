@@ -993,6 +993,20 @@ a:hover { text-decoration: underline; }
 }
 .btn-edit:hover { background: var(--green); border-color: var(--green); color: #000; }
 
+.btn-receipt {
+  background: transparent;
+  border: 1px solid var(--border2);
+  color: var(--text-muted);
+  border-radius: var(--radius);
+  padding: 0.25rem 0.55rem;
+  font-size: 0.75rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: all 0.15s;
+  margin-left: 0.3rem;
+}
+.btn-receipt:hover { background: var(--green); border-color: var(--green); color: #000; }
+
 .empty-state {
   background: var(--card);
   border: 1px solid var(--border);
