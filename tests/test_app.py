@@ -8,6 +8,8 @@ import os
 import re
 import sys
 import io
+import struct
+import zlib
 
 import pytest
 from sqlalchemy.pool import StaticPool
@@ -42,6 +44,31 @@ def fresh_token(client, url):
     return csrf_token(r.data.decode())
 
 
+def _minimal_png():
+    """Return bytes of a valid 1x1 red PNG (real magic bytes)."""
+    width, height = 1, 1
+    raw = b'\x00' + bytes([255, 0, 0])  # filter=none, RGB red pixel
+    compressed = zlib.compress(raw, 6)
+
+    def chunk(ctype, data):
+        c = ctype + data
+        crc = zlib.crc32(c) & 0xFFFFFFFF
+        return struct.pack('>I', len(data)) + c + struct.pack('>I', crc)
+
+    sig = b'\x89PNG\r\n\x1a\n'
+    ihdr = struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)
+    return sig + chunk(b'IHDR', ihdr) + chunk(b'IDAT', compressed) + chunk(b'IEND', b'')
+
+
+def org_invite_code(slug):
+    """Return the invite_code for an organization identified by slug."""
+    with app.app_context():
+        from app import Organization
+        org = Organization.query.filter_by(slug=slug).first()
+        assert org is not None, f"organization {slug!r} not found"
+        return org.invite_code
+
+
 # ── Helpers for the org-aware registration flow ────────────────────────
 
 
@@ -53,7 +80,7 @@ def _clear_session(client):
 
 def register_user(client, username, password="pw", budget="30000",
                   org_type="create", company_name=None, company_slug=None,
-                  company_budget="100000", join_slug=None):
+                  company_budget="100000", invite_code=None, email=None):
     """Register a user, optionally creating or joining an Organization."""
     _clear_session(client)
     token = fresh_token(client, "/register")
@@ -64,13 +91,14 @@ def register_user(client, username, password="pw", budget="30000",
         "monthly_budget": budget,
         "org_type": org_type,
         "csrf_token": token,
+        "email": email or f"{username}@example.com",
     }
     if org_type == "create":
         data["company_name"] = company_name or f"{username} Company"
         data["company_slug"] = company_slug or f"{username}-co"
         data["company_budget"] = company_budget
     else:
-        data["join_slug"] = join_slug
+        data["invite_code"] = invite_code
     r = client.post("/register", data=data, follow_redirects=False)
     assert r.status_code in (302,), f"register {username}: {r.status_code}"
 
@@ -98,12 +126,12 @@ def admin_of(client, username, company_name, slug, password="pw", budget="30000"
     login_user(client, username, password)
 
 
-def employee_of(client, username, join_slug, password="pw", budget="30000"):
+def employee_of(client, username, invite_code, password="pw", budget="30000"):
     """Register + log in a user as an employee joining an existing Organization."""
     _clear_session(client)
     register_user(
         client, username, password=password, budget=budget,
-        org_type="join", join_slug=join_slug,
+        org_type="join", invite_code=invite_code,
     )
     login_user(client, username, password)
 
@@ -712,7 +740,8 @@ def test_employee_gets_403_on_admin(client):
     # Alice creates Acme and is admin
     admin_of(client, "alice", "Acme", "acme", password="pw", budget="30000")
     # Bob joins Acme as an employee
-    employee_of(client, "bob", "acme", password="pw", budget="30000")
+    invite = org_invite_code("acme")
+    employee_of(client, "bob", invite, password="pw", budget="30000")
 
     r = client.get("/admin", follow_redirects=False)
     assert r.status_code == 403, f"employee /admin: {r.status_code}"
@@ -724,7 +753,8 @@ def test_admin_can_approve_reject_and_brand(client):
     # Alice is admin of Acme
     admin_of(client, "alice", "Acme", "acme", password="pw", budget="30000")
     # Bob joins Acme as an employee and submits an expense
-    employee_of(client, "bob", "acme", password="pw", budget="30000")
+    invite = org_invite_code("acme")
+    employee_of(client, "bob", invite, password="pw", budget="30000")
     token = fresh_token(client, "/settings")
     client.post(
         "/add",
@@ -796,10 +826,56 @@ def test_admin_can_approve_reject_and_brand(client):
         assert org.primary_color == "#ef4444"
 
 
+def test_join_with_wrong_invite_code_rejected(client):
+    """Joining with an incorrect invite code must fail and not log the user in."""
+    admin_of(client, "alice", "Acme", "acme", password="pw", budget="30000")
+    _clear_session(client)
+    token = fresh_token(client, "/register")
+    r = client.post(
+        "/register",
+        data={
+            "username": "bob",
+            "password": "pw",
+            "confirm_password": "pw",
+            "monthly_budget": "30000",
+            "org_type": "join",
+            "invite_code": "definitely-wrong-code",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code == 200, f"register wrong invite: {r.status_code}"
+    with client.session_transaction() as sess:
+        assert "user_id" not in sess, "user should not be logged in with wrong invite code"
+
+
+def test_rotate_invite_regenerates_code(client):
+    """Rotating the invite code changes the organization's invite code."""
+    admin_of(client, "alice", "Acme", "acme", password="pw", budget="30000")
+    login_user(client, "alice")
+    with app.app_context():
+        from app import Organization
+        before = Organization.query.filter_by(slug="acme").first().invite_code
+
+    token = fresh_token(client, "/admin")
+    r = client.post(
+        "/admin/rotate-invite",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code in (302,), f"rotate: {r.status_code}"
+
+    with app.app_context():
+        from app import Organization
+        after = Organization.query.filter_by(slug="acme").first().invite_code
+    assert after is not None and after != before, "invite code should change on rotate"
+
+
 # ── Receipt uploads ──────────────────────────────────────────
 
 def test_receipt_upload_and_download(client):
     """Valid receipt upload stores the file and /receipt/<id> serves it inline."""
+    png_bytes = _minimal_png()
     admin_of(client, "receipt_user", "Receipt Co", "receipt-co", password="pw", budget="30000")
     token = fresh_token(client, "/settings")
     r = client.post(
@@ -808,7 +884,7 @@ def test_receipt_upload_and_download(client):
             "description": "With Receipt",
             "amount": "100",
             "category": "Rations",
-            "receipt": (io.BytesIO(b"fake-png-bytes"), "receipt.png"),
+            "receipt": (io.BytesIO(png_bytes), "receipt.png"),
             "csrf_token": token,
         },
         follow_redirects=False,
@@ -818,7 +894,7 @@ def test_receipt_upload_and_download(client):
         from app import Expense
         exp = Expense.query.filter_by(description="With Receipt").first()
         assert exp is not None
-        assert exp.receipt_data == b"fake-png-bytes"
+        assert exp.receipt_data == png_bytes
         assert exp.receipt_filename == "receipt.png"
         assert exp.receipt_mimetype == "image/png"
         eid = exp.id
@@ -827,7 +903,30 @@ def test_receipt_upload_and_download(client):
     assert r.status_code == 200, f"receipt download: {r.status_code}"
     assert r.headers["Content-Type"] == "image/png", r.headers.get("Content-Type")
     assert "inline" in r.headers.get("Content-Disposition", ""), r.headers.get("Content-Disposition")
-    assert r.data == b"fake-png-bytes"
+    assert r.data == png_bytes
+    assert r.headers.get("X-Content-Type-Options") == "nosniff"
+
+
+def test_receipt_fake_png_rejected(client):
+    """A .png file with non-PNG bytes is rejected by magic-bytes verification."""
+    admin_of(client, "fakepng", "FakePNG Co", "fakepng-co", password="pw", budget="30000")
+    token = fresh_token(client, "/settings")
+    r = client.post(
+        "/add",
+        data={
+            "description": "Fake PNG",
+            "amount": "50",
+            "category": "Other",
+            "receipt": (io.BytesIO(b"not-a-real-png"), "receipt.png"),
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code in (302,), f"add fake png: {r.status_code}"
+    with app.app_context():
+        from app import Expense
+        exp = Expense.query.filter_by(description="Fake PNG").first()
+        assert exp is None, "non-PNG bytes in a .png file should be rejected"
 
 
 def test_receipt_invalid_type_rejected(client):
@@ -857,13 +956,14 @@ def test_receipt_cross_company_blocked(client):
     # Alice (Acme) uploads an expense with a receipt
     admin_of(client, "alice", "Acme", "acme", password="pw", budget="30000")
     token = fresh_token(client, "/settings")
+    png_bytes = _minimal_png()
     client.post(
         "/add",
         data={
             "description": "Acme Receipt",
             "amount": "100",
             "category": "Rations",
-            "receipt": (io.BytesIO(b"acme-receipt"), "acme.png"),
+            "receipt": (io.BytesIO(png_bytes), "acme.png"),
             "csrf_token": token,
         },
         follow_redirects=False,
@@ -887,7 +987,8 @@ def test_admin_export_csv(client):
     """Admin can download the current-month CSV; an employee gets 403."""
     admin_of(client, "alice", "Acme", "acme", password="pw", budget="30000")
     # Bob joins Acme as an employee
-    employee_of(client, "bob", "acme", password="pw", budget="30000")
+    invite = org_invite_code("acme")
+    employee_of(client, "bob", invite, password="pw", budget="30000")
 
     token = fresh_token(client, "/settings")
     client.post(

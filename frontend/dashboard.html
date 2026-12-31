@@ -17,6 +17,9 @@
 <!-- NAV -->
 <nav class="nav">
   <a href="{{ url_for('dashboard') }}" class="nav-logo">🌿 SurviveTheMonth</a>
+  {% if org %}
+  <span style="font-family:var(--font-mono);font-size:0.72rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.08em;margin-left:1rem;">{{ org.name }}</span>
+  {% endif %}
   <div class="nav-links">
     <a href="{{ url_for('settings') }}" class="btn btn-ghost">⚙ Settings</a>
     {% if user.role == 'admin' %}

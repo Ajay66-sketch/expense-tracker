@@ -46,7 +46,7 @@
     <div class="meter-header">
       <div>
         <h2 class="meter-title">⚖ Admin Outpost</h2>
-        <p class="meter-subtitle">{{ org.name }} · slug: <code style="color:var(--text-muted);background:var(--bg3);padding:0 0.4rem;border-radius:4px;">{{ org.slug }}</code> · budget: ₹{{ "{:,.0f}".format(budget) }}</p>
+        <p class="meter-subtitle">{{ org.name }} · slug: <code style="color:var(--text-muted);background:var(--bg3);padding:0 0.4rem;border-radius:4px;">{{ org.slug }}</code> · invite code: <code style="color:var(--green);background:var(--bg3);padding:0 0.4rem;border-radius:4px;">{{ org.invite_code }}</code> · budget: ₹{{ "{:,.0f}".format(budget) }}</p>
       </div>
       <div class="meter-badge" style="background:var(--green);color:#000;border:none;">COMMAND</div>
     </div>
@@ -94,6 +94,42 @@
       </div>
       <button type="submit" class="btn btn-primary btn-full">💾 Save Company</button>
     </form>
+  </section>
+
+  <!-- ── INVITE CODE ────────────────────────────────── -->
+  <section class="quick-add" style="margin-bottom:1.5rem;">
+    <h3 class="quick-add-title">🔑 Invite Code</h3>
+    <p style="color:var(--text-muted);margin-bottom:0.75rem;">
+      Share this code with teammates so they can join your company during registration.
+    </p>
+    <form method="POST" action="{{ url_for('admin_rotate_invite') }}" style="display:inline; margin-right:0.75rem;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+      <button type="submit" class="btn btn-danger">🔄 Rotate Invite Code</button>
+    </form>
+    <code style="color:var(--green);font-size:1.1rem;">{{ org.invite_code }}</code>
+  </section>
+
+  <!-- ── TEAM MEMBERS ────────────────────────────────── -->
+  <section class="expense-table-wrap" style="margin-bottom:1.5rem;">
+    <h3 style="font-family:var(--font-display);font-size:1.2rem;letter-spacing:0.04em;color:var(--text);margin-bottom:0.75rem;">👥 Team Members</h3>
+    <table class="expense-table">
+      <thead>
+        <tr>
+          <th>Username</th>
+          <th>Email</th>
+          <th>Role</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for member in org.users %}
+        <tr>
+          <td class="exp-desc">{{ member.username }}</td>
+          <td>{{ member.email or '—' }}</td>
+          <td><span class="status-badge status-{{ member.role }}">{{ member.role|capitalize }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
   </section>
 
   <!-- ── EXPENSE TABLE ────────────────────────────────── -->

@@ -20,6 +20,7 @@ import os
 import re
 import math
 import csv
+import secrets
 import io
 from zoneinfo import ZoneInfo
 from sqlalchemy import inspect, text
@@ -132,6 +133,7 @@ class Organization(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(120), nullable=False)
     slug = db.Column(db.String(120), unique=True, nullable=False, index=True)
+    invite_code = db.Column(db.String(32), unique=True, nullable=True)
     monthly_budget = db.Column(db.Float, default=DEFAULT_ORG_BUDGET, nullable=False)
     primary_color = db.Column(db.String(20), default='#22c55e', nullable=False)
     logo_url = db.Column(db.String(300), nullable=True)
@@ -147,6 +149,7 @@ class User(db.Model):
     monthly_budget = db.Column(db.Float, default=DEFAULT_BUDGET)
     org_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=True)
     role = db.Column(db.String(20), default='employee', nullable=False)  # 'admin' or 'employee'
+    email = db.Column(db.String(120), nullable=True)
     expenses = db.relationship('Expense', backref='user', lazy=True, cascade='all, delete-orphan')
 
     def set_password(self, password):
@@ -294,6 +297,8 @@ def register():
                 flash('Invalid budget amount.', 'danger')
                 return render_template('register.html')
 
+        email = request.form.get('email', '').strip() or None
+
         # ── Company / org selection ──────────────────────────
         org = None
         role = 'employee'
@@ -318,26 +323,27 @@ def register():
             org = Organization(
                 name=company_name,
                 slug=slug,
+                invite_code=secrets.token_urlsafe(8),
                 monthly_budget=org_budget,
             )
             db.session.add(org)
             db.session.flush()  # assign org.id before creating the user
             role = 'admin'
         elif org_type == 'join':
-            join_slug = request.form.get('join_slug', '').strip()
-            if not join_slug:
-                flash('Company slug is required to join a company.', 'danger')
+            invite_code = request.form.get('invite_code', '').strip()
+            if not invite_code:
+                flash('Invite code is required to join a company.', 'danger')
                 return render_template('register.html')
-            org = Organization.query.filter_by(slug=join_slug).first()
+            org = Organization.query.filter_by(invite_code=invite_code).first()
             if not org:
-                flash('No company found with that slug.', 'danger')
+                flash('Invalid invite code.', 'danger')
                 return render_template('register.html')
             role = 'employee'
         else:
             flash('Invalid company choice.', 'danger')
             return render_template('register.html')
 
-        user = User(username=username, monthly_budget=budget, org_id=org.id, role=role)
+        user = User(username=username, monthly_budget=budget, org_id=org.id, role=role, email=email)
         user.set_password(password)
         db.session.add(user)
         db.session.commit()
@@ -435,9 +441,15 @@ def add_expense():
         if len(file_data) > 2 * 1024 * 1024:
             flash('Receipt file too large (max 2 MB).', 'danger')
             return redirect(url_for('dashboard'))
+        # Verify actual file contents via magic bytes instead of trusting the
+        # browser-supplied mimetype / extension.
+        verified_mimetype = _detect_receipt_mimetype(file_data)
+        if verified_mimetype is None:
+            flash('Invalid receipt file. Contents must be a PNG, JPG, JPEG, or PDF.', 'danger')
+            return redirect(url_for('dashboard'))
         receipt_data = file_data
         receipt_filename = filename
-        receipt_mimetype = receipt.mimetype or 'application/octet-stream'
+        receipt_mimetype = verified_mimetype
 
     expense = Expense(
         description=description,
@@ -664,12 +676,50 @@ def receipt(expense_id):
         flash('Receipt not found.', 'danger')
         return redirect(url_for('dashboard'))
 
-    return send_file(
+    response = send_file(
         io.BytesIO(expense.receipt_data),
         mimetype=expense.receipt_mimetype or 'application/octet-stream',
         download_name=expense.receipt_filename or 'receipt',
         as_attachment=False,
     )
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
+@app.route('/admin/rotate-invite', methods=['POST'])
+@login_required
+@admin_required
+def admin_rotate_invite():
+    """Regenerate the organization's invite code."""
+    user_id = session['user_id']
+    user = db.session.get(User, user_id)
+    if user is None:
+        session.clear()
+        flash('Your session is no longer valid. Please log in again.', 'warning')
+        return redirect(url_for('login'))
+    org = user.organization
+    if org is None:
+        flash('You are not part of an organization.', 'danger')
+        return redirect(url_for('admin'))
+    org.invite_code = secrets.token_urlsafe(8)
+    db.session.commit()
+    flash('Invite code rotated.', 'success')
+    return redirect(url_for('admin'))
+
+
+def _detect_receipt_mimetype(data):
+    """Return a safe mimetype based on file magic bytes, or None.
+
+    We verify the actual file contents instead of trusting the browser-supplied
+    mimetype or extension, so a renamed or masqueraded file cannot slip through.
+    """
+    if data.startswith(b'\x89PNG'):
+        return 'image/png'
+    if data.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg'
+    if data.startswith(b'%PDF'):
+        return 'application/pdf'
+    return None
 
 
 def _csv_cell(value):
@@ -784,9 +834,13 @@ def _ensure_schema():
     blob_type = 'BYTEA' if dialect == 'postgresql' else 'BLOB'
 
     targets = {
+        'organization': [
+            ('invite_code', 'VARCHAR(32)'),
+        ],
         'user': [
             ('org_id', 'INTEGER'),
             ('role', "VARCHAR(20) DEFAULT 'employee'"),
+            ('email', 'VARCHAR(120)'),
         ],
         'expense': [
             ('org_id', 'INTEGER'),
@@ -807,6 +861,15 @@ def _ensure_schema():
                     conn.execute(
                         text(f'ALTER TABLE "{table}" ADD COLUMN {col_name} {col_type}')
                     )
+
+    # Backfill invite_code for any existing organizations missing one.
+    orgs = Organization.query.filter(
+        (Organization.invite_code == None) | (Organization.invite_code == '')
+    ).all()
+    for org in orgs:
+        org.invite_code = secrets.token_urlsafe(8)
+    if orgs:
+        db.session.commit()
 
 
 with app.app_context():

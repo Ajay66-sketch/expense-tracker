@@ -52,6 +52,11 @@
           <input type="number" name="monthly_budget" id="budget-input" class="field-input" placeholder="e.g. 15000" min="1" required/>
         </div>
 
+        <div class="field-group">
+          <label class="field-label">✉ Email</label>
+          <input type="email" name="email" class="field-input" placeholder="you@example.com" required/>
+        </div>
+
         <!-- COMPANY / ORG CHOICE -->
         <div class="field-group">
           <label class="field-label">🏢 Company</label>
@@ -82,8 +87,8 @@
 
         <div id="join-org-fields" style="display:none;">
           <div class="field-group">
-            <label class="field-label">🔗 Company Slug to Join</label>
-            <input type="text" name="join_slug" class="field-input" placeholder="e.g. acme-corp"/>
+            <label class="field-label">🔑 Invite Code</label>
+            <input type="text" name="invite_code" class="field-input" placeholder="Company invite code" required/>
           </div>
         </div>
 
